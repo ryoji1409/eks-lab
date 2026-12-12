@@ -24,6 +24,9 @@ module "vpc" {
   # /28 クラスターサブネット（コントロールプレーンの X-ENI 専用）。BPG 推奨
   intra_subnets = [for i, _ in local.azs : cidrsubnet(var.vpc_cidr, 12, 832 + i)] # 10.0.52.0/28 ~
 
+  # カスタムネットワーキング時は Pod 用のセカンダリ CIDR を追加（サブネットは custom_networking.tf）
+  secondary_cidr_blocks = var.enable_custom_networking ? [var.pod_cidr] : []
+
   # NAT Gateway を使う場合のみ作成。fck-nat の場合はプライベート用ルートテーブルを 1 つにまとめ、
   # そこへ fck-nat 向けのデフォルトルートを追加する（nat.tf）
   enable_nat_gateway     = local.use_nat_gateway

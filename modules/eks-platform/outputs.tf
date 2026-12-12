@@ -10,6 +10,19 @@ output "cluster_certificate_authority_data" {
   value = module.eks.cluster_certificate_authority_data
 }
 
+output "cluster_arn" {
+  value = module.eks.cluster_arn
+}
+
+output "cluster_primary_security_group_id" {
+  description = "EKS が作成するクラスターセキュリティグループ（コントロールプレーンの X-ENI にも付く）"
+  value       = module.eks.cluster_primary_security_group_id
+}
+
+output "node_security_group_id" {
+  value = module.eks.node_security_group_id
+}
+
 output "cluster_version" {
   value = module.eks.cluster_version
 }
@@ -20,6 +33,15 @@ output "vpc_id" {
 
 output "private_subnets" {
   value = module.vpc.private_subnets
+}
+
+output "azs" {
+  value = local.azs
+}
+
+output "pod_subnets" {
+  description = "カスタムネットワーキング用の Pod サブネット（AZ 名 => サブネット ID）"
+  value       = { for az, s in aws_subnet.pods : az => s.id }
 }
 
 output "karpenter_node_iam_role_name" {

@@ -48,10 +48,13 @@ resource "helm_release" "karpenter" {
       clusterName: ${module.eks.cluster_name}
       clusterEndpoint: ${module.eks.cluster_endpoint}
       interruptionQueue: ${module.karpenter.queue_name}
+      # カスタムネットワーキングではノードのプライマリ ENI を Pod に使わないため、max-pods の計算から除く
+      reservedENIs: "${var.enable_custom_networking ? 1 : 0}"
     EOT
   ]
 
-  depends_on = [module.eks]
+  # controller はシステムノード上で動く
+  depends_on = [module.system_node_group, aws_eks_addon.coredns]
 }
 
 ################################################################################

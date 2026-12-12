@@ -5,24 +5,30 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 - **目的**: EKS の構築・運用の練習と、コストパフォーマンスのよい構成の検証
 - **準拠**: [Amazon EKS ベストプラクティスガイド](https://docs.aws.amazon.com/ja_jp/eks/latest/best-practices/)（BPG）。コスト優先で外した点は明記
 
-## 構成は 2 つ
+## 構成は 4 つ
 
 | 環境 | ディレクトリ | 内容 |
 |---|---|---|
 | EKS のみ | `envs/eks` | VPC + EKS 1.37 + システムノード + Karpenter（汎用 NodePool） |
 | EKS + GPU | `envs/eks-gpu` | 上記 + GPU NodePool（Karpenter）+ NVIDIA device plugin |
+| EKS + カスタムネットワーキング | `envs/eks-custom-networking` | Pod の IP を 100.64.0.0/16（セカンダリ CIDR）から割り当てる |
+| EKS + SageMaker HyperPod | `envs/eks-hyperpod` | EKS に HyperPod の ml.* GPU インスタンス群をつなぐ |
 
 共通部分は `modules/eks-platform` にまとめ、各環境はそれを呼び出すだけです。state も環境ごとに別々です。
 
 ```
 .
-├── modules/eks-platform/   # VPC, NAT, EKS, システムノード, Karpenter
-│   ├── vpc.tf  nat.tf  eks.tf  karpenter.tf
-│   └── variables.tf        # 細かい調整項目はここ（既定値はコスト優先）
+├── modules/eks-platform/        # VPC, NAT, EKS, システムノード, Karpenter
+│   ├── vpc.tf  nat.tf  eks.tf  system_nodes.tf  karpenter.tf
+│   ├── custom_networking.tf     # enable_custom_networking = true のときだけ作られる
+│   └── variables.tf             # 細かい調整項目はここ（既定値はコスト優先）
 ├── envs/
-│   ├── eks/                # EKS のみ
-│   └── eks-gpu/            # EKS + GPU（gpu.tf が差分）
-└── docs/                   # 構成図
+│   ├── eks/                     # EKS のみ
+│   ├── eks-gpu/                 # + gpu.tf
+│   ├── eks-custom-networking/   # main.tf で enable_custom_networking = true
+│   └── eks-hyperpod/            # + hyperpod.tf, lifecycle/, scripts/
+│       └── tests/               # 各環境にモックで plan するテスト
+└── docs/                        # 構成図
 ```
 
 ## アーキテクチャ
@@ -112,7 +118,7 @@ AWS を初めて使う場合は、先に **AWS Budgets で月額の予算アラ�
 ## 使い方
 
 ```sh
-cd envs/eks            # GPU 込みなら envs/eks-gpu
+cd envs/eks            # ほかの構成なら envs/eks-gpu などに読み替え
 cp terraform.tfvars.example terraform.tfvars
 # endpoint_public_access_cidrs と cluster_admin_principal_arns を必ず編集
 tofu init
@@ -188,20 +194,125 @@ kubectl logs gpu-test         # nvidia-smi の出力
 kubectl delete pod gpu-test   # 5 分後に GPU ノードが削除される
 ```
 
-### SageMaker HyperPod について
+## カスタムネットワーキング（`envs/eks-custom-networking`）
+
+[BPG: Custom Networking](https://docs.aws.amazon.com/eks/latest/best-practices/custom-networking.html) の、
+VPC にセカンダリ CIDR（100.64.0.0/16）を追加して Pod 専用のサブネットを作る構成です。
+通常の VPC CNI は Pod にノードと同じサブネットの IP を割り当てるため、Pod が増えると VPC の IP を使い切ります。
+カスタムネットワーキングでは Pod だけを別の CIDR に逃がせます。
+
+```mermaid
+flowchart LR
+    subgraph VPC["VPC"]
+        subgraph P["10.0.0.0/16（プライマリ）"]
+            N1["Private subnet /20 × 3<br/>ノードのプライマリ ENI"]
+            I["Intra subnet /28 × 3<br/>コントロールプレーン X-ENI"]
+        end
+        subgraph S["100.64.0.0/16（セカンダリ）"]
+            PS["Pod subnet /18 × 3<br/>Pod 用のセカンダリ ENI"]
+        end
+    end
+    E["ENIConfig（AZ 名ごと）<br/>subnet: Pod subnet<br/>securityGroups: ノード SG"]
+    C["VPC CNI<br/>AWS_VPC_K8S_CNI_CUSTOM_NETWORK_CFG=true<br/>ENI_CONFIG_LABEL_DEF=topology.kubernetes.io/zone"]
+    C -- ノードの AZ ラベルで選ぶ --> E
+    E -- ENI を作る --> PS
+```
+
+### OpenTofu として見どころ
+
+| ポイント | 場所 |
+|---|---|
+| **機能フラグ**: `enable_custom_networking` が false なら `for_each = {}` で何も作らない | `modules/eks-platform/custom_networking.tf` |
+| **作成順序**: ENIConfig → システムノード → CoreDNS の順に `depends_on` で並べる。ENIConfig より先にノードが起動すると、そのノードの Pod は通常のサブネットから IP を取ってしまう | `system_nodes.tf` |
+| **暗黙の依存**: Pod サブネットの CIDR を `module.vpc.vpc_secondary_cidr_blocks` から計算し、セカンダリ CIDR の関連付けを待たせる | `custom_networking.tf` |
+| **アドオン設定**: `configuration_values` に JSON で VPC CNI の環境変数を渡す | `eks.tf` |
+| **Karpenter**: `reservedENIs: "1"` で、Pod に使えないプライマリ ENI を max-pods の計算から外す | `karpenter.tf` |
+
+### 確認
+
+```sh
+kubectl get eniconfigs                         # AZ 名の ENIConfig が 3 つ
+kubectl get pods -A -o wide                    # hostNetwork 以外の Pod の IP が 100.64.x.x
+kubectl get nodes -o wide                      # ノードの IP は 10.0.x.x
+```
+
+### 注意
+
+- プライマリ ENI を Pod に使わない分、**1 ノードあたりの最大 Pod 数が減ります**（例: t3.medium は 17 → 12）。
+  多くの Pod を詰めたい場合は VPC CNI のプレフィックス委任（`ENABLE_PREFIX_DELEGATION`）と組み合わせます
+- Pod から VPC 外への通信は、ノードのプライマリ IP（10.0.x.x）に SNAT されてから NAT へ出ます
+
+## SageMaker HyperPod（`envs/eks-hyperpod`）
 
 HyperPod（EKS オーケストレーション）は、既存の EKS クラスターに SageMaker 管理の GPU ノード群（`ml.*` インスタンス）を
 つなぐ仕組みです。故障ノードの自動検知・交換や、大規模分散学習向けの機能があります。
 
-| | Karpenter + GPU インスタンス（この構成） | SageMaker HyperPod |
+```mermaid
+flowchart TB
+    subgraph tofu["OpenTofu（hyperpod.tf）"]
+        S3["1. S3<br/>ライフサイクルスクリプト<br/>lifecycle/on_create.sh"]
+        IAM["2. IAM 実行ロール<br/>sagemaker.amazonaws.com"]
+        H["3. Helm: hyperpod-dependencies<br/>ヘルスモニタリング / 自動再開<br/>NVIDIA device plugin / Training Operator"]
+        HP["4. awscc_sagemaker_cluster<br/>orchestrator: EKS"]
+    end
+    EKS["EKS クラスター<br/>（modules/eks-platform）"]
+    ML["ml.g5.xlarge など<br/>HyperPod ノード"]
+    S3 --> HP
+    IAM --> HP
+    H --> HP
+    EKS --> H
+    HP -- ノードを起動し EKS に参加 --> ML
+    ML -. ENI .-> EKS
+```
+
+### 事前準備
+
+1. **Service Quotas** で HyperPod のインスタンス上限を緩和します（新規アカウントは 0 のことが多い）。
+   「SageMaker」の **`ml.g5.xlarge for cluster usage`** を 1 以上に（使うインスタンスタイプごとに別のクォータです）。
+2. **Helm チャートを取得**します。HyperPod の依存コンポーネントは Helm リポジトリではなく GitHub で配布されています。
+
+```sh
+cd envs/eks-hyperpod
+./scripts/fetch-helm-chart.sh      # .cache/sagemaker-hyperpod-cli に固定リビジョンで clone
+cp terraform.tfvars.example terraform.tfvars
+tofu init && tofu apply             # HyperPod ノードの起動までさらに 10〜20 分
+```
+
+### 確認
+
+```sh
+kubectl get nodes -L sagemaker.amazonaws.com/compute-type,node.kubernetes.io/instance-type
+aws sagemaker list-cluster-nodes --cluster-name "$(tofu output -raw hyperpod_cluster_name)"
+```
+
+### Karpenter + GPU インスタンス（`envs/eks-gpu`）との比較
+
+| | Karpenter + GPU インスタンス | SageMaker HyperPod |
 |---|---|---|
 | 向いている用途 | 単発の学習・推論、検証 | 数十〜数百 GPU の長時間分散学習 |
-| コスト | Spot・0 台からで最小限 | `ml.*` 料金。常時確保が前提 |
+| コスト | Spot・0 台からで最小限 | `ml.*` 料金。`instance_count` の台数が常時起動 |
 | 運用 | ノード障害時は Karpenter が作り直す | ヘルスチェックと自動復旧を SageMaker が担う |
 | 依存 | EC2（基盤レイヤー） | SageMaker（AWS 固有の上位サービス） |
 
-検証段階ではコストと方針の両面から Karpenter + GPU インスタンスを採用しています。
-大規模な分散学習を試す段階になったら、この EKS クラスターに HyperPod を追加する形で検証できます。
+### 注意
+
+- **HyperPod ノードは `instance_count` の台数が常に起動して課金されます**。使い終わったら `tofu destroy`
+- ライフサイクルスクリプトは検証用の最小構成（ログ出力のみ）です。本格的には AWS のサンプル
+  （containerd のデータを `/opt/sagemaker` の追加ボリュームへ移すなど）を参考にしてください
+- 実行ロールの権限は AWS 管理ポリシー中心の簡略版です。最小権限化は
+  [awsome-distributed-ai の Terraform モジュール](https://github.com/awslabs/awsome-distributed-ai/tree/main/architectures/sagemaker-hyperpod-eks/terraform-modules) を参照
+- HyperPod の依存コンポーネントに amd64 のみのイメージがある場合に備え、この環境では Karpenter の汎用ノードを x86 に限定しています
+
+## テスト（モックで plan）
+
+各環境の `tests/plan.tftest.hcl` は、AWS に接続せずにモックプロバイダーで plan を評価します。
+変数の組み合わせ（`nat_type` など）や `for_each`・参照の誤りを認証情報なしで確認できます。
+
+```sh
+cd envs/eks-custom-networking
+tofu init
+tofu test
+```
 
 ## 削除
 
@@ -223,7 +334,8 @@ tofu destroy
 ## 構成図の更新
 
 構成図は [AWS Architecture Icons](https://aws.amazon.com/jp/architecture/icons/) を使って生成しています。
-アイコンパッケージを展開して実行すると、`docs/architecture-eks.svg` と `docs/architecture-gpu.svg` を出力します。
+アイコンパッケージを展開して実行すると、`docs/architecture-eks.svg` と `docs/architecture-gpu.svg` を出力します
+（カスタムネットワーキングと HyperPod は README 内の Mermaid 図のみ）。
 
 ```sh
 python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxxx

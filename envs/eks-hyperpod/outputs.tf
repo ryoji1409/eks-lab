@@ -1,0 +1,32 @@
+output "cluster_name" {
+  value = module.platform.cluster_name
+}
+
+output "cluster_endpoint" {
+  value = module.platform.cluster_endpoint
+}
+
+output "cluster_version" {
+  value = module.platform.cluster_version
+}
+
+output "vpc_id" {
+  value = module.platform.vpc_id
+}
+
+output "configure_kubectl" {
+  description = "kubeconfig を更新するコマンド"
+  value       = "aws eks update-kubeconfig --region ${var.region} --name ${module.platform.cluster_name}"
+}
+
+output "hyperpod_cluster_name" {
+  value = awscc_sagemaker_cluster.this.cluster_name
+}
+
+output "hyperpod_cluster_arn" {
+  value = awscc_sagemaker_cluster.this.cluster_arn
+}
+
+output "hyperpod_lifecycle_bucket" {
+  value = aws_s3_bucket.lifecycle.id
+}

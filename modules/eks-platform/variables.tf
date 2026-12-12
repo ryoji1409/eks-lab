@@ -136,3 +136,19 @@ variable "karpenter_cpu_limit" {
   type        = number
   default     = 32
 }
+
+################################################################################
+# VPC CNI カスタムネットワーキング
+# https://docs.aws.amazon.com/eks/latest/best-practices/custom-networking.html
+################################################################################
+variable "enable_custom_networking" {
+  description = "true で Pod の IP をノードとは別のサブネット（セカンダリ CIDR）から割り当てる"
+  type        = bool
+  default     = false
+}
+
+variable "pod_cidr" {
+  description = "Pod 用に VPC へ追加するセカンダリ CIDR（RFC 6598 の CG-NAT 空間）。AZ ごとに /18 に分割する"
+  type        = string
+  default     = "100.64.0.0/16"
+}
