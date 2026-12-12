@@ -1,0 +1,138 @@
+################################################################################
+# 基本
+################################################################################
+variable "cluster_name" {
+  description = "EKS クラスター名（VPC などのリソース名にも使う）"
+  type        = string
+}
+
+variable "kubernetes_version" {
+  description = "Kubernetes バージョン（原則として EKS がサポートする最新を指定）"
+  type        = string
+  default     = "1.37"
+}
+
+variable "tags" {
+  description = "全リソースに付与する追加タグ"
+  type        = map(string)
+  default     = {}
+}
+
+################################################################################
+# ネットワーク
+################################################################################
+variable "vpc_cidr" {
+  description = "VPC の CIDR（サブネット分割は /16 を前提）"
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "nat_type" {
+  description = <<-EOT
+    プライベートサブネットからの外向き通信の方式。
+    - fck-nat            : OSS の NAT インスタンス（t4g.nano 1 台、最安。ASG で自動復旧）
+    - nat-gateway-single : NAT Gateway 1 台
+    - nat-gateway-per-az : NAT Gateway を AZ ごとに配置（BPG 推奨、最も高い）
+  EOT
+  type        = string
+  default     = "fck-nat"
+
+  validation {
+    condition     = contains(["fck-nat", "nat-gateway-single", "nat-gateway-per-az"], var.nat_type)
+    error_message = "nat_type は fck-nat / nat-gateway-single / nat-gateway-per-az のいずれかです。"
+  }
+}
+
+variable "fck_nat_instance_type" {
+  description = "fck-nat の インスタンスタイプ（ARM / Graviton）"
+  type        = string
+  default     = "t4g.nano"
+}
+
+################################################################################
+# クラスターアクセス・ログ
+################################################################################
+variable "endpoint_public_access_cidrs" {
+  description = "API サーバーのパブリックエンドポイントへのアクセスを許可する CIDR"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.endpoint_public_access_cidrs) > 0
+    error_message = "少なくとも 1 つの CIDR を指定してください（例: 自宅のグローバル IP/32）。"
+  }
+}
+
+variable "cluster_admin_principal_arns" {
+  description = "クラスター管理者権限を付与する IAM ロール/ユーザーの ARN。tofu を実行するプリンシパルを必ず含めること"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.cluster_admin_principal_arns) > 0
+    error_message = "少なくとも 1 つの IAM プリンシパル ARN を指定してください。"
+  }
+}
+
+variable "cluster_log_types" {
+  description = "CloudWatch Logs に送るコントロールプレーンログ。api / controllerManager / scheduler は量が多く費用が増える"
+  type        = list(string)
+  default     = ["audit", "authenticator"]
+}
+
+variable "cluster_log_retention_days" {
+  description = "コントロールプレーンログの保持日数"
+  type        = number
+  default     = 7
+}
+
+################################################################################
+# システム用マネージドノードグループ（Karpenter controller / CoreDNS）
+################################################################################
+variable "system_node_instance_types" {
+  description = "システムノードのインスタンスタイプ（Graviton / arm64）。Spot の確保率を上げるため複数指定"
+  type        = list(string)
+  default     = ["t4g.medium", "m6g.medium", "m7g.medium"]
+}
+
+variable "system_node_capacity_type" {
+  description = "システムノードの購入オプション（ON_DEMAND / SPOT）"
+  type        = string
+  default     = "SPOT"
+
+  validation {
+    condition     = contains(["ON_DEMAND", "SPOT"], var.system_node_capacity_type)
+    error_message = "ON_DEMAND か SPOT を指定してください。"
+  }
+}
+
+variable "system_node_count" {
+  description = "システムノードの台数（Karpenter controller は 2 レプリカで、別ノードに配置される）"
+  type        = number
+  default     = 2
+}
+
+################################################################################
+# Karpenter
+################################################################################
+variable "karpenter_version" {
+  description = "Karpenter Helm チャートのバージョン（Kubernetes バージョンとの互換性を確認すること）"
+  type        = string
+  default     = "1.15.4"
+}
+
+variable "karpenter_capacity_types" {
+  description = "汎用 NodePool が起動するノードの購入オプション"
+  type        = list(string)
+  default     = ["spot", "on-demand"]
+}
+
+variable "karpenter_architectures" {
+  description = "汎用 NodePool の CPU アーキテクチャ。arm64（Graviton）を含めると同性能で安いノードが選ばれやすい"
+  type        = list(string)
+  default     = ["arm64", "amd64"]
+}
+
+variable "karpenter_cpu_limit" {
+  description = "汎用 NodePool が起動できる vCPU の合計上限（暴走防止）"
+  type        = number
+  default     = 32
+}

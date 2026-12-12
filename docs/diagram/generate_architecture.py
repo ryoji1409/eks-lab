@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""eks-lab の構成図 (docs/architecture-eks.svg / architecture-gpu.svg) を生成する。
+
+AWS Architecture Icons (https://aws.amazon.com/jp/architecture/icons/) の
+アイコンパッケージを展開したディレクトリを指定して実行する。
+
+    python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxx
+
+アイコンはデータ URI として SVG に埋め込むため、生成物は単体で表示できる。
+"""
+
+import argparse
+import base64
+import html
+from pathlib import Path
+
+ICON_FILES = {
+    "cloud": "Architecture-Group-Icons_*/AWS-Cloud-logo_32.svg",
+    "region": "Architecture-Group-Icons_*/Region_32.svg",
+    "vpc": "Architecture-Group-Icons_*/Virtual-private-cloud-VPC_32.svg",
+    "public_subnet": "Architecture-Group-Icons_*/Public-subnet_32.svg",
+    "private_subnet": "Architecture-Group-Icons_*/Private-subnet_32.svg",
+    "eks": "Architecture-Service-Icons_*/Arch_Containers/48/Arch_Amazon-Elastic-Kubernetes-Service_48.svg",
+    "ec2": "Resource-Icons_*/Res_Compute/Res_Amazon-EC2_Instances_48.svg",
+    "ec2_single": "Resource-Icons_*/Res_Compute/Res_Amazon-EC2_Instance_48.svg",
+    "spot": "Resource-Icons_*/Res_Compute/Res_Amazon-EC2_Spot-Instance_48.svg",
+    "nat": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_NAT-Gateway_48.svg",
+    "igw": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Internet-Gateway_48.svg",
+    "eni": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Elastic-Network-Interface_48.svg",
+    "elb": "Architecture-Service-Icons_*/Arch_Networking-Content-Delivery/48/Arch_Elastic-Load-Balancing_48.svg",
+    "kms": "Architecture-Service-Icons_*/Arch_Security-Identity/48/Arch_AWS-Key-Management-Service_48.svg",
+    "iam": "Architecture-Service-Icons_*/Arch_Security-Identity/48/Arch_AWS-Identity-and-Access-Management_48.svg",
+    "cwlogs": "Resource-Icons_*/Res_Management-Governance/Res_Amazon-CloudWatch_Logs_48.svg",
+    "eventbridge": "Architecture-Service-Icons_*/Arch_Application-Integration/48/Arch_Amazon-EventBridge_48.svg",
+    "sqs": "Architecture-Service-Icons_*/Arch_Application-Integration/48/Arch_Amazon-Simple-Queue-Service_48.svg",
+    "ecr": "Architecture-Service-Icons_*/Arch_Containers/48/Arch_Amazon-Elastic-Container-Registry_48.svg",
+    "user": "Resource-Icons_*/Res_General-Icons/Res_48_Light/Res_User_48_Light.svg",
+}
+
+FONT = "Helvetica, Arial, 'Hiragino Sans', 'Noto Sans CJK JP', 'Noto Sans JP', sans-serif"
+
+# AWS 公式の グループ配色
+C_CLOUD = "#242F3E"
+C_REGION = "#00A4A6"
+C_VPC = "#8C4FFF"
+C_AZ = "#147EBA"
+C_PUBLIC = "#7AA116"
+C_PRIVATE = "#00A4A6"
+C_GRAY = "#7D8998"
+C_TEXT = "#232F3E"
+C_ARROW = "#545B64"
+
+
+def load_icons(root: Path) -> dict:
+    icons = {}
+    for key, pattern in ICON_FILES.items():
+        matches = [p for p in root.glob(pattern) if "__MACOSX" not in p.parts]
+        if not matches:
+            raise SystemExit(f"icon not found: {pattern}")
+        data = base64.b64encode(matches[0].read_bytes()).decode()
+        icons[key] = f"data:image/svg+xml;base64,{data}"
+    return icons
+
+
+class Svg:
+    def __init__(self, width, height, icons):
+        self.w, self.h, self.icons = width, height, icons
+        self.parts = []
+
+    def add(self, s):
+        self.parts.append(s)
+
+    def text(self, x, y, s, size=13, anchor="start", weight="normal", color=C_TEXT, italic=False):
+        style = ' font-style="italic"' if italic else ""
+        for i, line in enumerate(s.split("\n")):
+            self.add(
+                f'<text x="{x}" y="{y + i * (size + 3)}" font-size="{size}" text-anchor="{anchor}" '
+                f'font-weight="{weight}" fill="{color}"{style}>{html.escape(line)}</text>'
+            )
+
+    def icon(self, key, x, y, size=48, opacity=1.0):
+        op = f' opacity="{opacity}"' if opacity < 1 else ""
+        self.add(f'<image href="{self.icons[key]}" x="{x}" y="{y}" width="{size}" height="{size}"{op}/>')
+
+    def node(self, key, cx, y, label, size=48, opacity=1.0, size_text=12):
+        """アイコンを中心 cx に置き、下にラベルを付ける"""
+        self.icon(key, cx - size / 2, y, size, opacity)
+        color = C_TEXT if opacity == 1 else C_GRAY
+        self.text(cx, y + size + 15, label, size=size_text, anchor="middle", color=color)
+
+    def side(self, key, x, cy, title, desc, size=44):
+        """アイコンの右にタイトルと説明を置く（右カラム用）"""
+        self.icon(key, x, cy - size / 2, size)
+        self.text(x + size + 10, cy - 4, title, size=13, weight="bold")
+        self.text(x + size + 10, cy + 13, desc, size=11, color="#414D5C")
+
+    def group(self, x, y, w, h, color, label, icon=None, dashed=False, fill="none", label_color=None):
+        dash = ' stroke-dasharray="6 4"' if dashed else ""
+        self.add(
+            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}" stroke="{color}" stroke-width="1.5"{dash}/>'
+        )
+        tx = x + 8
+        if icon:
+            self.icon(icon, x, y, 28)
+            tx = x + 34
+        self.text(tx, y + 19, label, size=13, weight="bold", color=label_color or color)
+
+    def arrow(self, points, label=None, label_pos=None, dashed=False, color=C_ARROW, both=False, anchor="middle"):
+        d = " ".join(f"{px},{py}" for px, py in points)
+        dash = ' stroke-dasharray="5 4"' if dashed else ""
+        start = ' marker-start="url(#arrow-start)"' if both else ""
+        self.add(
+            f'<polyline points="{d}" fill="none" stroke="{color}" stroke-width="1.6"{dash} '
+            f'marker-end="url(#arrow)"{start}/>'
+        )
+        if label:
+            lx, ly = label_pos
+            self.text(lx, ly, label, size=11, anchor=anchor, color=color, italic=True)
+
+    def render(self):
+        head = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{self.h}" '
+            f'viewBox="0 0 {self.w} {self.h}" font-family="{FONT}">'
+            "<defs>"
+            '<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
+            f'<path d="M0,0 L10,5 L0,10 z" fill="{C_ARROW}"/></marker>'
+            '<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
+            f'<path d="M10,0 L0,5 L10,10 z" fill="{C_ARROW}"/></marker>'
+            "</defs>"
+            f'<rect width="100%" height="100%" fill="#FFFFFF"/>'
+        )
+        return head + "\n".join(self.parts) + "</svg>\n"
+
+
+def build(icons, gpu=False) -> str:
+    ex = 125 if gpu else 0  # GPU ノード段の追加分
+    W, H = 1520, 1175 + ex
+    s = Svg(W, H, icons)
+
+    # タイトル
+    s.text(20, 34, "eks-lab アーキテクチャ", size=22, weight="bold")
+    s.text(20, 56, "Amazon EKS 1.37 + Karpenter" + (" + GPU" if gpu else "") + "（OpenTofu: envs/" + ("eks-gpu" if gpu else "eks") + "）", size=13, color="#414D5C")
+
+    # 外部: 管理者 / インターネット
+    s.node("user", 80, 130, "管理者\n(kubectl / tofu)")
+    s.text(80, 700, "Internet", size=14, anchor="middle", weight="bold", color=C_GRAY)
+
+    # AWS Cloud / Region
+    s.group(170, 80, 1330, 1080 + ex, C_CLOUD, "AWS Cloud", icon="cloud")
+    s.group(190, 120, 1290, 1025 + ex, C_REGION, "Region: ap-northeast-1 (東京)", icon="region", dashed=True)
+
+    # EKS コントロールプレーン（AWS 管理）
+    cp_x, cp_y, cp_w, cp_h = 215, 160, 945, 120
+    s.group(cp_x, cp_y, cp_w, cp_h, C_GRAY, "EKS コントロールプレーン（AWS 管理アカウントの VPC）",
+            dashed=True, fill="#F7F8F8", label_color="#414D5C")
+    s.node("eks", 290, 192, "Amazon EKS\nKubernetes 1.37", size=44)
+    s.text(370, 210, "API server / etcd / scheduler / controller-manager", size=12)
+    s.text(370, 230, "・Public endpoint: endpoint_public_access_cidrs のみ許可", size=11, color="#414D5C")
+    s.text(370, 246, "・Private endpoint: VPC 内（ノード）からは X-ENI 経由", size=11, color="#414D5C")
+    s.text(370, 262, "・認証: アクセスエントリ（authentication_mode = API）", size=11, color="#414D5C")
+
+    # 管理者 → パブリックエンドポイント
+    s.arrow([(110, 160), (cp_x, 200)])
+    s.text(160, 238, "HTTPS\n(CIDR 制限)", size=11, anchor="end", color=C_ARROW, italic=True)
+
+    # 凡例
+    lx, ly = 20, 300
+    s.text(lx, ly, "凡例", size=12, weight="bold")
+    s.add(f'<line x1="{lx}" y1="{ly + 16}" x2="{lx + 40}" y2="{ly + 16}" stroke="{C_ARROW}" stroke-width="1.6" marker-end="url(#arrow)"/>')
+    s.text(lx + 48, ly + 20, "通信", size=11)
+    s.add(f'<line x1="{lx}" y1="{ly + 36}" x2="{lx + 40}" y2="{ly + 36}" stroke="{C_ARROW}" stroke-width="1.6" stroke-dasharray="5 4"/>')
+    s.text(lx + 48, ly + 40, "X-ENI 接続", size=11)
+    s.add(f'<rect x="{lx + 8}" y="{ly + 50}" width="24" height="18" fill="#FFF" stroke="{C_GRAY}" opacity="0.5"/>')
+    s.text(lx + 48, ly + 64, "半透明 =\n条件付き", size=11)
+
+    # VPC
+    vx, vy, vw, vh = 215, 310, 945, 770 + ex
+    s.group(vx, vy, vw, vh, C_VPC, "VPC 10.0.0.0/16", icon="vpc")
+
+    # AZ 列
+    az_w, az_gap = 295, 15
+    az_x0 = vx + 25
+    sub_w = az_w - 20
+    intra_y, intra_h = 375, 120
+    priv_y, priv_h = 515, 330 + ex
+    pub_y, pub_h = 865 + ex, 195
+    igw_cy = vy + vh  # VPC 下端
+
+    for i, az in enumerate(["a", "c", "d"]):
+        ax = az_x0 + i * (az_w + az_gap)
+        rx_col = ax + 215  # 右列（X-ENI / Karpenter / NAT を縦に揃える）
+        lx_col = ax + 80   # 左列（MNG / ELB）
+        s.group(ax, 345, az_w, 725 + ex, C_AZ, f"AZ ap-northeast-1{az}", dashed=True)
+
+        # Intra（クラスターサブネット）
+        s.group(ax + 10, intra_y, sub_w, intra_h, C_PRIVATE, "Intra subnet /28",
+                icon="private_subnet", fill="#E6F6F7")
+        s.text(ax + 22, intra_y + 50, "クラスター用\n（X-ENI 専用）", size=11, color="#414D5C")
+        s.node("eni", rx_col, intra_y + 35, "X-ENI", size=40, size_text=11)
+
+        # コントロールプレーン ↔ X-ENI
+        s.arrow([(rx_col, cp_y + cp_h), (rx_col, intra_y + 33)], dashed=True, both=True)
+
+        # Private subnet
+        s.group(ax + 10, priv_y, sub_w, priv_h, C_PRIVATE, "Private subnet /20",
+                icon="private_subnet", fill="#E6F6F7")
+
+        # システム用 MNG（2 台、最大 3 台）
+        mng_opacity = 1.0 if i < 2 else 0.4
+        mng_label = "System MNG\nt4g.medium 等\nSpot / Graviton\nKarpenter・CoreDNS" if i < 2 else "System MNG\n(max 3 時)"
+        s.add(f'<rect x="{lx_col - 60}" y="{priv_y + 40}" width="120" height="150" fill="none" '
+              f'stroke="{C_GRAY}" stroke-dasharray="3 3"/>')
+        s.node("ec2", lx_col, priv_y + 50, mng_label, opacity=mng_opacity, size_text=11)
+
+        # Karpenter ノード
+        s.add(f'<rect x="{rx_col - 60}" y="{priv_y + 40}" width="120" height="150" fill="none" '
+              f'stroke="{C_GRAY}" stroke-dasharray="3 3"/>')
+        s.node("spot", rx_col, priv_y + 50, "Karpenter ノード\nSpot 優先\nGraviton / x86\nc・m・r・t 系", size_text=11)
+
+        if gpu:
+            gy = priv_y + 200
+            s.add(f'<rect x="{ax + 25}" y="{gy}" width="{az_w - 50}" height="110" fill="#FFF4E5" '
+                  f'stroke="#ED7100" stroke-dasharray="3 3"/>')
+            s.icon("ec2_single", ax + 35, gy + 12, 44)
+            s.text(ax + 88, gy + 22, "GPU ノード（NodePool: gpu）", size=12, weight="bold", color="#B35400")
+            s.text(ax + 88, gy + 40, "g6 / g5 / g4dn・Spot 優先\n要求時のみ起動（0 台から）\ntaint: nvidia.com/gpu\nNVIDIA device plugin (OSS)",
+                   size=11, color="#414D5C")
+
+        cx = ax + az_w / 2
+        priv_y_txt = priv_y + ex
+        s.text(cx, priv_y_txt + 222, "IMDSv2 必須・ホップ制限 1", size=11, anchor="middle", color="#414D5C")
+        s.text(cx, priv_y_txt + 240, "Pod IP は VPC CNI でサブネットから割当", size=11, anchor="middle", color="#414D5C")
+        if i == 0:
+            s.text(cx, priv_y_txt + 258, "API へは X-ENI（private endpoint）経由", size=11, anchor="middle", color="#414D5C")
+        else:
+            s.text(cx, priv_y_txt + 258, "外向き通信は AZ a の NAT 経由", size=11, anchor="middle", color="#414D5C")
+            s.text(cx, priv_y_txt + 274, "（nat_type=nat-gateway-per-az で各 AZ）", size=10, anchor="middle", color=C_GRAY)
+
+        # ノード → X-ENI（プライベートエンドポイント）
+        s.arrow([(rx_col, priv_y + 40), (rx_col, intra_y + intra_h - 3)])
+
+        # Public subnet
+        s.group(ax + 10, pub_y, sub_w, pub_h, C_PUBLIC, "Public subnet /24",
+                icon="public_subnet", fill="#F2F6E8", label_color="#3F6B0A")
+        s.node("elb", lx_col, pub_y + 45, "ELB\n(Service / Ingress\n作成時)", size_text=11, opacity=0.75)
+        if i == 0:
+            s.node("ec2_single", rx_col, pub_y + 45, "fck-nat (OSS)\nt4g.nano", size_text=11)
+        else:
+            s.node("nat", rx_col, pub_y + 45, "NAT Gateway\n(per-az 時)", opacity=0.4, size_text=11)
+
+        if i == 0:
+            # Karpenter / MNG ノード → NAT → IGW
+            s.arrow([(rx_col + 40, priv_y_txt + 285), (rx_col + 40, pub_y + 69), (rx_col + 26, pub_y + 69)])
+            s.text(rx_col + 36, priv_y_txt + 300, "outbound", size=11, anchor="end", color=C_ARROW, italic=True)
+            s.arrow([(rx_col, pub_y + 130), (rx_col, igw_cy - 26)])
+            # IGW（VPC 下端）
+            s.icon("igw", rx_col - 24, igw_cy - 24, 48)
+            s.text(rx_col + 30, igw_cy + 20, "Internet Gateway", size=11)
+            # IGW → Internet
+            s.arrow([(rx_col, igw_cy + 26), (rx_col, igw_cy + 45), (80, igw_cy + 45), (80, 712)])
+
+    # 右カラム: リージョナルサービス
+    rx = 1180
+    s.group(rx, 160, 290, 920 + ex, C_GRAY, "リージョナルサービス", dashed=True, label_color="#414D5C")
+    s.side("kms", rx + 15, 210, "AWS KMS", "Secrets のエンベロープ暗号化")
+    s.side("cwlogs", rx + 15, 300, "CloudWatch Logs", "コントロールプレーンログ\naudit / authenticator\n保持 7 日")
+    s.side("iam", rx + 15, 420, "IAM", "アクセスエントリ（管理者）\nKarpenter: Pod Identity\nノードロール")
+    s.side("eventbridge", rx + 15, 560, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
+    s.side("sqs", rx + 15, 690, "Amazon SQS", "Karpenter 中断キュー\n（controller がポーリング）")
+    s.side("ecr", rx + 15, 830, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
+
+    # コントロールプレーン → KMS / CloudWatch Logs
+    s.arrow([(cp_x + cp_w, 205), (rx + 13, 205)])
+    s.arrow([(cp_x + cp_w, 255), (rx - 10, 255), (rx - 10, 300), (rx + 13, 300)])
+
+    # EventBridge → SQS ← Karpenter controller
+    s.arrow([(rx + 37, 585), (rx + 37, 665)])
+    s.arrow([(rx + 13, 690), (vx + vw + 2, 690)])
+
+    return s.render()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--icons", required=True, type=Path, help="AWS アイコンパッケージを展開したディレクトリ")
+    parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[1])
+    args = parser.parse_args()
+
+    icons = load_icons(args.icons)
+    for name, gpu in [("architecture-eks.svg", False), ("architecture-gpu.svg", True)]:
+        out = args.out_dir / name
+        out.write_text(build(icons, gpu=gpu), encoding="utf-8")
+        print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,24 @@
+region             = "ap-northeast-1"
+cluster_name       = "eks-lab-gpu"
+kubernetes_version = "1.37"
+
+# 必須: API サーバーにアクセスする端末のグローバル IP（curl -s https://checkip.amazonaws.com で確認）
+endpoint_public_access_cidrs = ["203.0.113.10/32"]
+
+# 必須: クラスター管理者。tofu を実行する IAM ロール/ユーザーを必ず含める。
+# IAM Identity Center の場合は assumed-role ではなく IAM ロールの ARN（パス部分を除く）を指定:
+#   arn:aws:iam::123456789012:role/AWSReservedSSO_AdministratorAccess_xxxx
+cluster_admin_principal_arns = ["arn:aws:iam::123456789012:role/Admin"]
+
+# fck-nat（最安）/ nat-gateway-single / nat-gateway-per-az（BPG 推奨）
+nat_type = "fck-nat"
+
+tags = {
+  Owner = "me"
+}
+
+# GPU（初回は Service Quotas で G/VT インスタンスの vCPU 上限緩和が必要。README 参照）
+gpu_instance_families = ["g6", "g5", "g4dn"]
+gpu_capacity_types    = ["spot", "on-demand"]
+gpu_limit             = 2   # 同時に起動できる GPU の合計数
+gpu_root_volume_size  = 100 # GiB。ML 系イメージは大きい

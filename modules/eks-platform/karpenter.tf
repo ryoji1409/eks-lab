@@ -1,0 +1,122 @@
+################################################################################
+# Karpenter: AWS リソース（コントローラー用 IAM ロール + Pod Identity、
+# ノード用 IAM ロール + アクセスエントリ、Spot 中断通知用 SQS + EventBridge）
+################################################################################
+module "karpenter" {
+  source  = "terraform-aws-modules/eks/aws//modules/karpenter"
+  version = "~> 21.0"
+
+  cluster_name = module.eks.cluster_name
+
+  # コントローラーの権限は EKS Pod Identity で付与（BPG: IRSA より推奨）
+  create_pod_identity_association = true
+  namespace                       = "kube-system"
+  service_account                 = "karpenter"
+
+  node_iam_role_additional_policies = {
+    AmazonSSMManagedInstanceCore = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  }
+
+  tags = var.tags
+}
+
+################################################################################
+# Karpenter: コントローラー（Helm）
+################################################################################
+data "aws_ecrpublic_authorization_token" "token" {
+  region = "us-east-1" # ECR Public の認証は us-east-1 のみ
+}
+
+resource "helm_release" "karpenter" {
+  namespace           = "kube-system"
+  name                = "karpenter"
+  repository          = "oci://public.ecr.aws/karpenter"
+  repository_username = data.aws_ecrpublic_authorization_token.token.user_name
+  repository_password = data.aws_ecrpublic_authorization_token.token.password
+  chart               = "karpenter"
+  version             = var.karpenter_version
+  wait                = true
+
+  values = [
+    <<-EOT
+    nodeSelector:
+      karpenter.sh/controller: "true"
+    dnsPolicy: Default
+    serviceAccount:
+      name: ${module.karpenter.service_account}
+    settings:
+      clusterName: ${module.eks.cluster_name}
+      clusterEndpoint: ${module.eks.cluster_endpoint}
+      interruptionQueue: ${module.karpenter.queue_name}
+    EOT
+  ]
+
+  depends_on = [module.eks]
+}
+
+################################################################################
+# Karpenter: 汎用ノード（EC2NodeClass / NodePool "default"）
+################################################################################
+resource "kubectl_manifest" "karpenter_node_class" {
+  yaml_body = <<-YAML
+    apiVersion: karpenter.k8s.aws/v1
+    kind: EC2NodeClass
+    metadata:
+      name: default
+    spec:
+      role: ${module.karpenter.node_iam_role_name}
+      amiSelectorTerms:
+        - alias: al2023@latest # 本番では al2023@vYYYYMMDD のように固定を推奨
+      subnetSelectorTerms:
+        - tags:
+            karpenter.sh/discovery: ${module.eks.cluster_name}
+      securityGroupSelectorTerms:
+        - tags:
+            karpenter.sh/discovery: ${module.eks.cluster_name}
+      metadataOptions:
+        httpEndpoint: enabled
+        httpTokens: required
+        httpPutResponseHopLimit: 1
+      tags:
+        karpenter.sh/discovery: ${module.eks.cluster_name}
+  YAML
+
+  depends_on = [helm_release.karpenter]
+}
+
+resource "kubectl_manifest" "karpenter_node_pool" {
+  yaml_body = <<-YAML
+    apiVersion: karpenter.sh/v1
+    kind: NodePool
+    metadata:
+      name: default
+    spec:
+      template:
+        spec:
+          nodeClassRef:
+            group: karpenter.k8s.aws
+            kind: EC2NodeClass
+            name: default
+          expireAfter: 720h # 30 日でノードを入れ替え、AMI を最新に保つ
+          requirements:
+            - key: kubernetes.io/arch
+              operator: In
+              values: ${jsonencode(var.karpenter_architectures)}
+            - key: karpenter.sh/capacity-type
+              operator: In
+              values: ${jsonencode(var.karpenter_capacity_types)}
+            - key: karpenter.k8s.aws/instance-category
+              operator: In
+              values: ["c", "m", "r", "t"]
+            - key: karpenter.k8s.aws/instance-generation
+              operator: Gt
+              values: ["2"]
+      limits:
+        cpu: ${var.karpenter_cpu_limit}
+      disruption:
+        consolidationPolicy: WhenEmptyOrUnderutilized
+        consolidateAfter: 1m
+  YAML
+
+  depends_on = [kubectl_manifest.karpenter_node_class]
+}
