@@ -5,15 +5,20 @@
 # カスタムネットワーキングでは「ENIConfig を作ってからノードを起動する」順序が必要なため。
 ################################################################################
 locals {
-  # カスタムネットワーキング時の VPC CNI 設定
+  # VPC CNI アドオンの設定（必要なものだけ merge。null の引数は merge で無視される）
+  # - enableNetworkPolicy: NetworkPolicy を使えるようにする（ノード上の network policy agent が有効になる）
   # - AWS_VPC_K8S_CNI_CUSTOM_NETWORK_CFG: Pod 用 ENI を ENIConfig のサブネットに作る
   # - ENI_CONFIG_LABEL_DEF: ノードのこのラベル値と同名の ENIConfig を使う（= AZ 名）
-  vpc_cni_configuration = var.enable_custom_networking ? jsonencode({
-    env = {
-      AWS_VPC_K8S_CNI_CUSTOM_NETWORK_CFG = "true"
-      ENI_CONFIG_LABEL_DEF               = "topology.kubernetes.io/zone"
-    }
-  }) : null
+  vpc_cni_config = merge(
+    var.enable_network_policy ? { enableNetworkPolicy = "true" } : null,
+    var.enable_custom_networking ? {
+      env = {
+        AWS_VPC_K8S_CNI_CUSTOM_NETWORK_CFG = "true"
+        ENI_CONFIG_LABEL_DEF               = "topology.kubernetes.io/zone"
+      }
+    } : null,
+  )
+  vpc_cni_configuration = length(local.vpc_cni_config) > 0 ? jsonencode(local.vpc_cni_config) : null
 }
 
 module "eks" {

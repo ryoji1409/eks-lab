@@ -22,3 +22,8 @@ output "configure_kubectl" {
 output "gpu_node_pool" {
   value = "gpu"
 }
+
+output "flow_log_bucket" {
+  description = "VPC フローログの保存先 S3 バケット"
+  value       = module.platform.flow_log_bucket
+}

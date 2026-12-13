@@ -53,3 +53,8 @@ output "karpenter_ready" {
   description = "Karpenter のインストール完了を示す値。追加の NodePool はこれに依存させる"
   value       = helm_release.karpenter.id
 }
+
+output "flow_log_bucket" {
+  description = "VPC フローログの保存先 S3 バケット（無効時は null）"
+  value       = var.enable_flow_logs ? aws_s3_bucket.flow_logs[0].id : null
+}

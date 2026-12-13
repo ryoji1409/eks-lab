@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""eks-lab の構成図 (docs/architecture-eks.svg / architecture-gpu.svg) を生成する。
+"""eks-lab の構成図 (docs/architecture-{eks,gpu,custom-networking}.svg) を生成する。
 
 AWS Architecture Icons (https://aws.amazon.com/jp/architecture/icons/) の
 アイコンパッケージを展開したディレクトリを指定して実行する。
@@ -35,6 +35,9 @@ ICON_FILES = {
     "sqs": "Architecture-Service-Icons_*/Arch_Application-Integration/48/Arch_Amazon-Simple-Queue-Service_48.svg",
     "ecr": "Architecture-Service-Icons_*/Arch_Containers/48/Arch_Amazon-Elastic-Container-Registry_48.svg",
     "user": "Resource-Icons_*/Res_General-Icons/Res_48_Light/Res_User_48_Light.svg",
+    "s3": "Architecture-Service-Icons_*/Arch_Storage/48/Arch_Amazon-Simple-Storage-Service_48.svg",
+    "vpce": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Endpoints_48.svg",
+    "flowlogs": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Flow-Logs_48.svg",
 }
 
 FONT = "Helvetica, Arial, 'Hiragino Sans', 'Noto Sans CJK JP', 'Noto Sans JP', sans-serif"
@@ -132,22 +135,35 @@ class Svg:
         return head + "\n".join(self.parts) + "</svg>\n"
 
 
-def build(icons, gpu=False) -> str:
-    ex = 125 if gpu else 0  # GPU ノード段の追加分
-    W, H = 1520, 1175 + ex
+VARIANTS = {
+    # name: (タイトルの追記, envs のディレクトリ)
+    "eks": ("", "eks"),
+    "gpu": (" + GPU", "eks-gpu"),
+    "cn": (" + カスタムネットワーキング", "eks-custom-networking"),
+}
+
+POD_CIDRS = ["100.64.0.0/18", "100.64.64.0/18", "100.64.128.0/18"]
+
+
+def build(icons, variant="eks") -> str:
+    gpu, cn = variant == "gpu", variant == "cn"
+    ex = 125 if gpu else 0    # GPU ノード段の追加分（プライベートサブネット内）
+    pex = 150 if cn else 0    # Pod サブネット段の追加分
+    W, H = 1620, 1175 + ex + pex
     s = Svg(W, H, icons)
 
     # タイトル
+    title_suffix, env_dir = VARIANTS[variant]
     s.text(20, 34, "eks-lab アーキテクチャ", size=22, weight="bold")
-    s.text(20, 56, "Amazon EKS 1.37 + Karpenter" + (" + GPU" if gpu else "") + "（OpenTofu: envs/" + ("eks-gpu" if gpu else "eks") + "）", size=13, color="#414D5C")
+    s.text(20, 56, f"Amazon EKS 1.37 + Karpenter{title_suffix}（OpenTofu: envs/{env_dir}）", size=13, color="#414D5C")
 
     # 外部: 管理者 / インターネット
     s.node("user", 80, 130, "管理者\n(kubectl / tofu)")
     s.text(80, 700, "Internet", size=14, anchor="middle", weight="bold", color=C_GRAY)
 
     # AWS Cloud / Region
-    s.group(170, 80, 1330, 1080 + ex, C_CLOUD, "AWS Cloud", icon="cloud")
-    s.group(190, 120, 1290, 1025 + ex, C_REGION, "Region: ap-northeast-1 (東京)", icon="region", dashed=True)
+    s.group(170, 80, 1430, 1080 + ex + pex, C_CLOUD, "AWS Cloud", icon="cloud")
+    s.group(190, 120, 1390, 1025 + ex + pex, C_REGION, "Region: ap-northeast-1 (東京)", icon="region", dashed=True)
 
     # EKS コントロールプレーン（AWS 管理）
     cp_x, cp_y, cp_w, cp_h = 215, 160, 945, 120
@@ -173,9 +189,10 @@ def build(icons, gpu=False) -> str:
     s.add(f'<rect x="{lx + 8}" y="{ly + 50}" width="24" height="18" fill="#FFF" stroke="{C_GRAY}" opacity="0.5"/>')
     s.text(lx + 48, ly + 64, "半透明 =\n条件付き", size=11)
 
-    # VPC
-    vx, vy, vw, vh = 215, 310, 945, 770 + ex
-    s.group(vx, vy, vw, vh, C_VPC, "VPC 10.0.0.0/16", icon="vpc")
+    # VPC（右端にゲートウェイエンドポイントとフローログを置くため、AZ 列より少し広い）
+    vx, vy, vw, vh = 215, 310, 1000, 770 + ex + pex
+    vpc_label = "VPC 10.0.0.0/16" + (" + 100.64.0.0/16（セカンダリ CIDR: Pod 用）" if cn else "")
+    s.group(vx, vy, vw, vh, C_VPC, vpc_label, icon="vpc")
 
     # AZ 列
     az_w, az_gap = 295, 15
@@ -183,14 +200,15 @@ def build(icons, gpu=False) -> str:
     sub_w = az_w - 20
     intra_y, intra_h = 375, 120
     priv_y, priv_h = 515, 330 + ex
-    pub_y, pub_h = 865 + ex, 195
+    pod_y, pod_h = priv_y + priv_h + 20, 130
+    pub_y, pub_h = 865 + ex + pex, 195
     igw_cy = vy + vh  # VPC 下端
 
     for i, az in enumerate(["a", "c", "d"]):
         ax = az_x0 + i * (az_w + az_gap)
         rx_col = ax + 215  # 右列（X-ENI / Karpenter / NAT を縦に揃える）
         lx_col = ax + 80   # 左列（MNG / ELB）
-        s.group(ax, 345, az_w, 725 + ex, C_AZ, f"AZ ap-northeast-1{az}", dashed=True)
+        s.group(ax, 345, az_w, 725 + ex + pex, C_AZ, f"AZ ap-northeast-1{az}", dashed=True)
 
         # Intra（クラスターサブネット）
         s.group(ax + 10, intra_y, sub_w, intra_h, C_PRIVATE, "Intra subnet /28",
@@ -228,8 +246,9 @@ def build(icons, gpu=False) -> str:
 
         cx = ax + az_w / 2
         priv_y_txt = priv_y + ex
-        s.text(cx, priv_y_txt + 222, "IMDSv2 必須・ホップ制限 1", size=11, anchor="middle", color="#414D5C")
-        s.text(cx, priv_y_txt + 240, "Pod IP は VPC CNI でサブネットから割当", size=11, anchor="middle", color="#414D5C")
+        s.text(cx, priv_y_txt + 222, "IMDSv2（hop 1）・NetworkPolicy 有効", size=11, anchor="middle", color="#414D5C")
+        pod_ip = "Pod IP は下の Pod subnet から割当" if cn else "Pod IP は VPC CNI でサブネットから割当"
+        s.text(cx, priv_y_txt + 240, pod_ip, size=11, anchor="middle", color="#414D5C")
         if i == 0:
             s.text(cx, priv_y_txt + 258, "API へは X-ENI（private endpoint）経由", size=11, anchor="middle", color="#414D5C")
         else:
@@ -238,6 +257,14 @@ def build(icons, gpu=False) -> str:
 
         # ノード → X-ENI（プライベートエンドポイント）
         s.arrow([(rx_col, priv_y + 40), (rx_col, intra_y + intra_h - 3)])
+
+        # Pod subnet（カスタムネットワーキング）
+        if cn:
+            s.group(ax + 10, pod_y, sub_w, pod_h, C_VPC, f"Pod subnet {POD_CIDRS[i]}",
+                    icon="private_subnet", fill="#F3EDFF", label_color="#6B2FD9")
+            s.node("eni", ax + 45, pod_y + 42, "Pod 用 ENI", size=40, size_text=11)
+            s.text(ax + 82, pod_y + 52, f"ENIConfig: ap-northeast-1{az}\n（ノードの AZ と同名）\nSG: ノード SG\n外向きはノード IP に SNAT",
+                   size=11, color="#414D5C")
 
         # Public subnet
         s.group(ax + 10, pub_y, sub_w, pub_h, C_PUBLIC, "Public subnet /24",
@@ -260,22 +287,32 @@ def build(icons, gpu=False) -> str:
             s.arrow([(rx_col, igw_cy + 26), (rx_col, igw_cy + 45), (80, igw_cy + 45), (80, 712)])
 
     # 右カラム: リージョナルサービス
-    rx = 1180
-    s.group(rx, 160, 290, 920 + ex, C_GRAY, "リージョナルサービス", dashed=True, label_color="#414D5C")
+    rx = 1280
+    s.group(rx, 160, 290, 920 + ex + pex, C_GRAY, "リージョナルサービス", dashed=True, label_color="#414D5C")
     s.side("kms", rx + 15, 210, "AWS KMS", "Secrets のエンベロープ暗号化")
     s.side("cwlogs", rx + 15, 300, "CloudWatch Logs", "コントロールプレーンログ\naudit / authenticator\n保持 7 日")
     s.side("iam", rx + 15, 420, "IAM", "アクセスエントリ（管理者）\nKarpenter: Pod Identity\nノードロール")
-    s.side("eventbridge", rx + 15, 560, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
-    s.side("sqs", rx + 15, 690, "Amazon SQS", "Karpenter 中断キュー\n（controller がポーリング）")
-    s.side("ecr", rx + 15, 830, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
+    s.side("eventbridge", rx + 15, 540, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
+    s.side("sqs", rx + 15, 650, "Amazon SQS", "Karpenter 中断キュー\n（controller がポーリング）")
+    s.side("s3", rx + 15, 780, "Amazon S3", "VPC フローログ（7 日で削除）\nECR イメージのレイヤー")
+    s.side("ecr", rx + 15, 910, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
 
     # コントロールプレーン → KMS / CloudWatch Logs
     s.arrow([(cp_x + cp_w, 205), (rx + 13, 205)])
     s.arrow([(cp_x + cp_w, 255), (rx - 10, 255), (rx - 10, 300), (rx + 13, 300)])
 
     # EventBridge → SQS ← Karpenter controller
-    s.arrow([(rx + 37, 585), (rx + 37, 665)])
-    s.arrow([(rx + 13, 690), (vx + vw + 2, 690)])
+    s.arrow([(rx + 37, 565), (rx + 37, 625)])
+    s.arrow([(rx + 13, 650), (vx + vw + 2, 650)])
+
+    # VPC 右端: S3 ゲートウェイエンドポイント / フローログ → S3
+    ve = vx + vw
+    s.icon("vpce", ve - 20, 750, 40)
+    s.text(ve, 806, "S3 Gateway\nEndpoint", size=11, anchor="middle")
+    s.arrow([(ve + 22, 770), (rx + 13, 770)])
+    s.icon("flowlogs", ve - 20, 850, 40)
+    s.text(ve, 906, "VPC\nFlow Logs", size=11, anchor="middle")
+    s.arrow([(ve + 22, 870), (rx - 18, 870), (rx - 18, 792), (rx + 13, 792)])
 
     return s.render()
 
@@ -287,9 +324,13 @@ def main():
     args = parser.parse_args()
 
     icons = load_icons(args.icons)
-    for name, gpu in [("architecture-eks.svg", False), ("architecture-gpu.svg", True)]:
+    for variant, name in [
+        ("eks", "architecture-eks.svg"),
+        ("gpu", "architecture-gpu.svg"),
+        ("cn", "architecture-custom-networking.svg"),
+    ]:
         out = args.out_dir / name
-        out.write_text(build(icons, gpu=gpu), encoding="utf-8")
+        out.write_text(build(icons, variant=variant), encoding="utf-8")
         print(f"wrote {out}")
 
 

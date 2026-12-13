@@ -152,3 +152,30 @@ variable "pod_cidr" {
   type        = string
   default     = "100.64.0.0/16"
 }
+
+################################################################################
+# ネットワークのセキュリティ（security.tf）
+################################################################################
+variable "enable_network_policy" {
+  description = "true で VPC CNI の NetworkPolicy 機能を有効にする。有効にしただけでは通信は制限されず、NetworkPolicy を作ったところから効く"
+  type        = bool
+  default     = true
+}
+
+variable "enable_flow_logs" {
+  description = "true で VPC フローログを S3 に保存する"
+  type        = bool
+  default     = true
+}
+
+variable "flow_log_retention_days" {
+  description = "フローログを S3 に残す日数（ライフサイクルルールで削除）"
+  type        = number
+  default     = 7
+}
+
+variable "enable_s3_gateway_endpoint" {
+  description = "true で S3 ゲートウェイエンドポイントを作る（無料）。ECR のイメージ本体など S3 宛ての通信が NAT を通らなくなる"
+  type        = bool
+  default     = true
+}

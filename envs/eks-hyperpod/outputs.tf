@@ -30,3 +30,8 @@ output "hyperpod_cluster_arn" {
 output "hyperpod_lifecycle_bucket" {
   value = aws_s3_bucket.lifecycle.id
 }
+
+output "flow_log_bucket" {
+  description = "VPC フローログの保存先 S3 バケット"
+  value       = module.platform.flow_log_bucket
+}

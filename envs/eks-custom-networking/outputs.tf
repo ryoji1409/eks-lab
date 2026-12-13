@@ -23,3 +23,8 @@ output "pod_subnets" {
   description = "Pod 用サブネット（AZ 名 => サブネット ID）。同名の ENIConfig が作られる"
   value       = module.platform.pod_subnets
 }
+
+output "flow_log_bucket" {
+  description = "VPC フローログの保存先 S3 バケット"
+  value       = module.platform.flow_log_bucket
+}

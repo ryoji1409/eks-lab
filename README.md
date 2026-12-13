@@ -21,6 +21,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 ├── modules/eks-platform/        # VPC, NAT, EKS, システムノード, Karpenter
 │   ├── vpc.tf  nat.tf  eks.tf  system_nodes.tf  karpenter.tf
 │   ├── custom_networking.tf     # enable_custom_networking = true のときだけ作られる
+│   ├── security.tf              # VPC フローログ, S3 ゲートウェイエンドポイント
 │   └── variables.tf             # 細かい調整項目はここ（既定値はコスト優先）
 ├── envs/
 │   ├── eks/                     # EKS のみ
@@ -41,6 +42,12 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 
 ![EKS + GPU](docs/architecture-gpu.svg)
 
+### EKS + カスタムネットワーキング（`envs/eks-custom-networking`）
+
+![EKS + カスタムネットワーキング](docs/architecture-custom-networking.svg)
+
+HyperPod の構成は [SageMaker HyperPod](#sagemaker-hyperpodenvseks-hyperpod) の Mermaid 図を参照してください。
+
 - **コントロールプレーン**は AWS 管理アカウントの VPC で動作し、各 AZ の Intra subnet（/28）に作られる
   X-ENI 経由でノードと通信します（ノード → API server、API server → kubelet の `logs` / `exec` / webhook）。
 - **システムノード**（マネージドノードグループ、Graviton・Spot、2 台）には Karpenter controller と CoreDNS だけを載せます。
@@ -48,6 +55,10 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 - **GPU ノード**は GPU を要求する Pod が来たときだけ起動します（0 台から）。taint を付けているので GPU 以外の Pod は載りません。
 - **外向き通信**は既定で fck-nat（OSS の NAT インスタンス）経由です。
 - **ELB** は Service（type: LoadBalancer）や Ingress を作成したときに Public subnet に作られます。
+- **S3 宛ての通信**（ECR のイメージ本体を含む）は S3 ゲートウェイエンドポイント経由で、NAT を通りません。
+- **VPC フローログ**は S3 に保存します（7 日で削除）。
+- **カスタムネットワーキング**では、ノードは Private subnet（10.0.x.x）、Pod は Pod subnet（100.64.x.x）から IP を受け取ります。
+  ノードと同じ AZ の ENIConfig を見て、Pod 用 ENI をその AZ の Pod subnet に作ります。
 
 ### Karpenter の動き
 
@@ -94,6 +105,7 @@ sequenceDiagram
 | システムノード ×2（t4g.medium Spot） | 約 $0.03〜0.04 | Spot 価格は変動 |
 | fck-nat（t4g.nano + パブリック IPv4） | 約 $0.01 | NAT Gateway なら約 $0.067 + 転送料 |
 | EBS・KMS・CloudWatch Logs | 約 $0.01 | |
+| VPC フローログ（S3）・S3 ゲートウェイエンドポイント | ほぼ $0 | フローログは量に比例（検証の通信量ならごくわずか）。エンドポイントは無料 |
 | **合計（EKS のみ、アイドル時）** | **約 $0.15（約 $110/月）** | Karpenter ノードを起動すればその分追加 |
 
 GPU は起動している間だけ課金されます。Spot 価格は次のコマンドで確認できます。
@@ -106,6 +118,74 @@ aws ec2 describe-spot-price-history --region ap-northeast-1 \
 ```
 
 **使わないときは `tofu destroy`** が最も効きます。作り直しは 20 分程度です。
+
+## セキュリティ
+
+### 入っているもの
+
+| 項目 | 設定 |
+|---|---|
+| ノードの置き場所 | プライベートサブネットのみ。パブリック IP は付かない |
+| コントロールプレーンの ENI | 専用の /28 サブネット（intra）。インターネットへの経路なし |
+| API エンドポイント | パブリック側は `endpoint_public_access_cidrs` の IP だけ。ノードはプライベート側を使う |
+| デフォルト SG | VPC モジュールがルールを空にして無効化 |
+| ノード SG | 受信はノード同士とコントロールプレーンからのみ |
+| fck-nat | 受信は VPC 内からのみ。SSH は無効 |
+| ノードへのログイン | SSH キーなし。SSM で入る |
+| IMDS | IMDSv2・hop limit 1（Pod からノードの IAM 認証情報を取れない） |
+| 認証・権限 | アクセスエントリのみ（作成者に自動で管理者権限を付けない）。Pod の権限は Pod Identity |
+| 暗号化・監査 | Secrets を KMS で暗号化。監査ログを CloudWatch Logs に出力 |
+| **NetworkPolicy** | VPC CNI の NetworkPolicy 機能を有効化（`enable_network_policy`） |
+| **VPC フローログ** | VPC 内の通信を S3 に記録。7 日で削除（`enable_flow_logs`, `flow_log_retention_days`） |
+| **S3 ゲートウェイエンドポイント** | S3 宛て（ECR のイメージ本体を含む）の通信を NAT を通さず AWS 内で済ませる（`enable_s3_gateway_endpoint`） |
+
+下の 3 つは `modules/eks-platform/variables.tf` の変数でオン・オフできます（既定はすべてオン）。
+
+### NetworkPolicy を試す
+
+有効にしただけでは通信は制限されません。NetworkPolicy を作ったところから効きます。
+まず「名前空間内の受信をすべて拒否」して、必要な通信だけ許可するのが基本です。
+
+```sh
+kubectl create namespace np-test
+kubectl -n np-test run web --image=nginx --port=80 --expose
+kubectl -n np-test run client --rm -it --image=busybox --restart=Never -- wget -qO- -T 3 web   # 成功する
+
+kubectl -n np-test apply -f - <<'YAML'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+YAML
+
+kubectl -n np-test run client --rm -it --image=busybox --restart=Never -- wget -qO- -T 3 web   # タイムアウトする
+kubectl delete namespace np-test
+```
+
+### フローログを見る
+
+10 分ほどまとめてから S3 に書かれます。
+
+```sh
+aws s3 ls "s3://$(tofu output -raw flow_log_bucket)/AWSLogs/" --recursive | tail
+```
+
+### 割り切っているところ
+
+検証用としてコストと手間を優先し、次のものは入れていません。本番で使うなら検討してください。
+
+| 項目 | 今の状態 | 本番での対策 |
+|---|---|---|
+| 外向きの通信 | ノードも fck-nat も、インターネットへは宛先を問わず出られる | AWS Network Firewall や、プロキシ（Squid など）で宛先を許可リスト化。NetworkPolicy の Egress ルールで Pod 単位に絞る |
+| API エンドポイント | IP で絞っているがインターネットから見える | プライベートのみにして、VPN（Client VPN・WireGuard など）や SSM の踏み台から操作する。自宅の IP が変わったら `endpoint_public_access_cidrs` を直すこと |
+| 実行時の脅威検知 | なし | OSS の Falco（または GuardDuty の EKS Runtime Monitoring） |
+| NAT の冗長性 | fck-nat 1 台（1 AZ）。障害時は ASG が作り直すまで数分間外に出られない | `nat_type = "nat-gateway-per-az"` |
+| VPC インターフェイスエンドポイント（ECR・STS など） | なし（NAT 経由） | 1 つあたり約 $10/月/AZ かかるため検証では省略。完全プライベートにするなら必要 |
+| ログの保管 | フローログ 7 日、コントロールプレーンログ 7 日、監査ログは audit / authenticator のみ | 保管期間の延長、別アカウントへの集約 |
+| HyperPod 実行ロール | AWS 管理ポリシー中心の簡略版 | 最小権限化（HyperPod の「注意」を参照） |
 
 ## 前提
 
@@ -334,8 +414,8 @@ tofu destroy
 ## 構成図の更新
 
 構成図は [AWS Architecture Icons](https://aws.amazon.com/jp/architecture/icons/) を使って生成しています。
-アイコンパッケージを展開して実行すると、`docs/architecture-eks.svg` と `docs/architecture-gpu.svg` を出力します
-（カスタムネットワーキングと HyperPod は README 内の Mermaid 図のみ）。
+アイコンパッケージを展開して実行すると、`docs/architecture-eks.svg`、`docs/architecture-gpu.svg`、
+`docs/architecture-custom-networking.svg` を出力します（HyperPod は README 内の Mermaid 図のみ）。
 
 ```sh
 python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxxx
