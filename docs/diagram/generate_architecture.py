@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""eks-lab の構成図 (docs/architecture-{eks,gpu,custom-networking}.svg) を生成する。
+"""eks-lab の構成図 (docs/architecture-*.svg) を生成する。
 
 AWS Architecture Icons (https://aws.amazon.com/jp/architecture/icons/) の
 アイコンパッケージを展開したディレクトリを指定して実行する。
@@ -38,6 +38,8 @@ ICON_FILES = {
     "s3": "Architecture-Service-Icons_*/Arch_Storage/48/Arch_Amazon-Simple-Storage-Service_48.svg",
     "vpce": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Endpoints_48.svg",
     "flowlogs": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Flow-Logs_48.svg",
+    "sagemaker": "Architecture-Service-Icons_*/Arch_Artificial-Intelligence/48/Arch_Amazon-SageMaker-AI_48.svg",
+    "sm_train": "Resource-Icons_*/Res_Artificial-Intelligence/Res_Amazon-SageMaker-AI_Train_48.svg",
 }
 
 FONT = "Helvetica, Arial, 'Hiragino Sans', 'Noto Sans CJK JP', 'Noto Sans JP', sans-serif"
@@ -136,34 +138,43 @@ class Svg:
 
 
 VARIANTS = {
-    # name: (タイトルの追記, envs のディレクトリ)
-    "eks": ("", "eks"),
-    "gpu": (" + GPU", "eks-gpu"),
-    "cn": (" + カスタムネットワーキング", "eks-custom-networking"),
+    # name: (タイトルの追記, envs のディレクトリ（None = 構想のみ）, gpu, カスタムネットワーキング, HyperPod)
+    "eks": ("", "eks", False, False, False),
+    "gpu": (" + GPU", "eks-gpu", True, False, False),
+    "cn": (" + カスタムネットワーキング", "eks-custom-networking", False, True, False),
+    "hp": (" + SageMaker HyperPod", "eks-hyperpod", False, False, True),
+    "hpcn": (" + SageMaker HyperPod + カスタムネットワーキング", None, False, True, True),
 }
+
+C_SM = "#01A88D"  # SageMaker（AI/ML カテゴリ）の色
 
 POD_CIDRS = ["100.64.0.0/18", "100.64.64.0/18", "100.64.128.0/18"]
 
 
 def build(icons, variant="eks") -> str:
-    gpu, cn = variant == "gpu", variant == "cn"
-    ex = 125 if gpu else 0    # GPU ノード段の追加分（プライベートサブネット内）
-    pex = 150 if cn else 0    # Pod サブネット段の追加分
-    W, H = 1620, 1175 + ex + pex
+    title_suffix, env_dir, gpu, cn, hp = VARIANTS[variant]
+    ex = 125 if (gpu or hp) else 0  # GPU / HyperPod ノード段の追加分（プライベートサブネット内）
+    pex = 150 if cn else 0          # Pod サブネット段の追加分
+    hpw = 250 if hp else 0          # HyperPod（SageMaker 側）列の追加分
+    W, H = 1620 + hpw, 1175 + ex + pex
     s = Svg(W, H, icons)
 
     # タイトル
-    title_suffix, env_dir = VARIANTS[variant]
     s.text(20, 34, "eks-lab アーキテクチャ", size=22, weight="bold")
-    s.text(20, 56, f"Amazon EKS 1.37 + Karpenter{title_suffix}（OpenTofu: envs/{env_dir}）", size=13, color="#414D5C")
+    if env_dir:
+        s.text(20, 56, f"Amazon EKS 1.37 + Karpenter{title_suffix}（OpenTofu: envs/{env_dir}）", size=13, color="#414D5C")
+    else:
+        s.text(20, 56, f"Amazon EKS 1.37 + Karpenter{title_suffix}（構想: envs は未作成）", size=13, color="#414D5C")
+        s.text(640, 34, "※ HyperPod ノードでのカスタムネットワーキングは AWS ドキュメントに記載がなく、動作は未検証",
+               size=13, weight="bold", color="#D13212")
 
     # 外部: 管理者 / インターネット
     s.node("user", 80, 130, "管理者\n(kubectl / tofu)")
     s.text(80, 700, "Internet", size=14, anchor="middle", weight="bold", color=C_GRAY)
 
     # AWS Cloud / Region
-    s.group(170, 80, 1430, 1080 + ex + pex, C_CLOUD, "AWS Cloud", icon="cloud")
-    s.group(190, 120, 1390, 1025 + ex + pex, C_REGION, "Region: ap-northeast-1 (東京)", icon="region", dashed=True)
+    s.group(170, 80, 1430 + hpw, 1080 + ex + pex, C_CLOUD, "AWS Cloud", icon="cloud")
+    s.group(190, 120, 1390 + hpw, 1025 + ex + pex, C_REGION, "Region: ap-northeast-1 (東京)", icon="region", dashed=True)
 
     # EKS コントロールプレーン（AWS 管理）
     cp_x, cp_y, cp_w, cp_h = 215, 160, 945, 120
@@ -233,7 +244,8 @@ def build(icons, variant="eks") -> str:
         # Karpenter ノード
         s.add(f'<rect x="{rx_col - 60}" y="{priv_y + 40}" width="120" height="150" fill="none" '
               f'stroke="{C_GRAY}" stroke-dasharray="3 3"/>')
-        s.node("spot", rx_col, priv_y + 50, "Karpenter ノード\nSpot 優先\nGraviton / x86\nc・m・r・t 系", size_text=11)
+        arch = "x86 のみ" if hp else "Graviton / x86"
+        s.node("spot", rx_col, priv_y + 50, f"Karpenter ノード\nSpot 優先\n{arch}\nc・m・r・t 系", size_text=11)
 
         if gpu:
             gy = priv_y + 200
@@ -243,6 +255,23 @@ def build(icons, variant="eks") -> str:
             s.text(ax + 88, gy + 22, "GPU ノード（NodePool: gpu）", size=12, weight="bold", color="#B35400")
             s.text(ax + 88, gy + 40, "g6 / g5 / g4dn・Spot 優先\n要求時のみ起動（0 台から）\ntaint: nvidia.com/gpu\nNVIDIA device plugin (OSS)",
                    size=11, color="#414D5C")
+
+        if hp:
+            # HyperPod ノード（SageMaker 側のインスタンスの ENI がこの VPC に入る）
+            hy = priv_y + 200
+            here = i == 2
+            op = "" if here else ' opacity="0.4"'
+            s.add(f'<rect x="{ax + 25}" y="{hy}" width="{az_w - 50}" height="110" fill="#E6F7F4" '
+                  f'stroke="{C_SM}" stroke-dasharray="3 3"{op}/>')
+            if here:
+                s.icon("eni", ax + 35, hy + 14, 40)
+                s.text(ax + 85, hy + 22, "HyperPod ノード（ENI）", size=12, weight="bold", color="#017A66")
+                pod_note = "Pod IP: Pod subnet（未検証）" if cn else "Pod IP: このサブネットから"
+                s.text(ax + 85, hy + 40, f"ml.g5.xlarge・EKS に参加\nSG: クラスター SG + ノード SG\n{pod_note}\nHyperPod 用 DaemonSet",
+                       size=11, color="#414D5C")
+            else:
+                s.text(ax + az_w / 2, hy + 50, "HyperPod ノード\n（この AZ が選ばれた場合）", size=11,
+                       anchor="middle", color=C_GRAY)
 
         cx = ax + az_w / 2
         priv_y_txt = priv_y + ex
@@ -286,33 +315,56 @@ def build(icons, variant="eks") -> str:
             # IGW → Internet
             s.arrow([(rx_col, igw_cy + 26), (rx_col, igw_cy + 45), (80, igw_cy + 45), (80, 712)])
 
+    # VPC 右端: S3 ゲートウェイエンドポイント / フローログ
+    ve = vx + vw
+    rx = 1280 + hpw
+    s.icon("vpce", ve - 20, 365, 40)
+    s.text(ve, 421, "S3 Gateway\nEndpoint", size=11, anchor="middle")
+    s.icon("flowlogs", ve - 20, 455, 40)
+    s.text(ve, 511, "VPC\nFlow Logs", size=11, anchor="middle")
+
     # 右カラム: リージョナルサービス
-    rx = 1280
     s.group(rx, 160, 290, 920 + ex + pex, C_GRAY, "リージョナルサービス", dashed=True, label_color="#414D5C")
     s.side("kms", rx + 15, 210, "AWS KMS", "Secrets のエンベロープ暗号化")
     s.side("cwlogs", rx + 15, 300, "CloudWatch Logs", "コントロールプレーンログ\naudit / authenticator\n保持 7 日")
-    s.side("iam", rx + 15, 420, "IAM", "アクセスエントリ（管理者）\nKarpenter: Pod Identity\nノードロール")
-    s.side("eventbridge", rx + 15, 540, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
+    s3_desc = "VPC フローログ（7 日で削除）\nECR イメージのレイヤー"
+    s.side("s3", rx + 15, 385, "Amazon S3", s3_desc + ("\nHyperPod ライフサイクルスクリプト" if hp else ""))
+    iam_desc = "アクセスエントリ（管理者）\nKarpenter: Pod Identity\nノードロール"
+    s.side("iam", rx + 15, 470, "IAM", iam_desc + (" / HyperPod 実行ロール" if hp else ""))
+    s.side("eventbridge", rx + 15, 560, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
     s.side("sqs", rx + 15, 650, "Amazon SQS", "Karpenter 中断キュー\n（controller がポーリング）")
-    s.side("s3", rx + 15, 780, "Amazon S3", "VPC フローログ（7 日で削除）\nECR イメージのレイヤー")
-    s.side("ecr", rx + 15, 910, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
+    s.side("ecr", rx + 15, 760, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
 
     # コントロールプレーン → KMS / CloudWatch Logs
     s.arrow([(cp_x + cp_w, 205), (rx + 13, 205)])
     s.arrow([(cp_x + cp_w, 255), (rx - 10, 255), (rx - 10, 300), (rx + 13, 300)])
 
-    # EventBridge → SQS ← Karpenter controller
-    s.arrow([(rx + 37, 565), (rx + 37, 625)])
-    s.arrow([(rx + 13, 650), (vx + vw + 2, 650)])
+    # エンドポイント / フローログ → S3
+    s.arrow([(ve + 22, 380), (rx + 13, 380)])
+    s.arrow([(ve + 22, 475), (rx - 18, 475), (rx - 18, 396), (rx + 13, 396)])
 
-    # VPC 右端: S3 ゲートウェイエンドポイント / フローログ → S3
-    ve = vx + vw
-    s.icon("vpce", ve - 20, 750, 40)
-    s.text(ve, 806, "S3 Gateway\nEndpoint", size=11, anchor="middle")
-    s.arrow([(ve + 22, 770), (rx + 13, 770)])
-    s.icon("flowlogs", ve - 20, 850, 40)
-    s.text(ve, 906, "VPC\nFlow Logs", size=11, anchor="middle")
-    s.arrow([(ve + 22, 870), (rx - 18, 870), (rx - 18, 792), (rx + 13, 792)])
+    # EventBridge → SQS ← Karpenter controller
+    s.arrow([(rx + 37, 585), (rx + 37, 625)])
+    s.arrow([(rx + 13, 650), (ve + 2, 650)])
+
+    if hp:
+        # SageMaker HyperPod（インスタンスは SageMaker のサービスアカウントで動く）
+        hx, hy, hw, hh = ve + 35, 690, 220, 250
+        s.group(hx, hy, hw, hh, C_SM, "SageMaker HyperPod", dashed=True, fill="#F2FBF9", label_color="#017A66")
+        s.text(hx + 10, hy + 38, "（SageMaker のサービスアカウント）", size=10, color="#414D5C")
+        s.icon("sagemaker", hx + 12, hy + 50, 44)
+        s.text(hx + 64, hy + 68, "HyperPod クラスター", size=12, weight="bold")
+        s.text(hx + 64, hy + 85, "orchestrator: EKS", size=11, color="#414D5C")
+        s.icon("sm_train", hx + 12, hy + 110, 44)
+        s.text(hx + 64, hy + 128, "ml.g5.xlarge × 1", size=12, weight="bold")
+        s.text(hx + 64, hy + 145, "instance group: worker", size=11, color="#414D5C")
+        s.text(hx + 12, hy + 180, "・故障ノードは自動交換\n  （node_recovery = Automatic）\n・起動時に S3 の on_create.sh", size=11,
+               color="#414D5C")
+        # インスタンス ↔ VPC 内の ENI（AZ d の HyperPod ノード行）
+        row_y = priv_y + 200 + 55
+        az_d_right = az_x0 + 2 * (az_w + az_gap) + az_w - 25
+        s.arrow([(hx, hy + 132), (hx - 15, hy + 132), (hx - 15, row_y), (az_d_right + 2, row_y)], dashed=True, both=True)
+        s.text(ve + 12, row_y - 8, "ENI", size=11, anchor="middle", color=C_ARROW, italic=True)
 
     return s.render()
 
@@ -328,6 +380,8 @@ def main():
         ("eks", "architecture-eks.svg"),
         ("gpu", "architecture-gpu.svg"),
         ("cn", "architecture-custom-networking.svg"),
+        ("hp", "architecture-hyperpod.svg"),
+        ("hpcn", "architecture-hyperpod-custom-networking.svg"),
     ]:
         out = args.out_dir / name
         out.write_text(build(icons, variant=variant), encoding="utf-8")

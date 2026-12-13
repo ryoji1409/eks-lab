@@ -46,7 +46,16 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 
 ![EKS + カスタムネットワーキング](docs/architecture-custom-networking.svg)
 
-HyperPod の構成は [SageMaker HyperPod](#sagemaker-hyperpodenvseks-hyperpod) の Mermaid 図を参照してください。
+### EKS + SageMaker HyperPod（`envs/eks-hyperpod`）
+
+![EKS + SageMaker HyperPod](docs/architecture-hyperpod.svg)
+
+### EKS + SageMaker HyperPod + カスタムネットワーキング（構想のみ）
+
+![EKS + SageMaker HyperPod + カスタムネットワーキング](docs/architecture-hyperpod-custom-networking.svg)
+
+> この組み合わせの `envs` はまだありません。HyperPod のドキュメントには VPC CNI のカスタムネットワーキング
+> （ENIConfig）への言及がなく、HyperPod ノードの Pod が Pod subnet から IP を受け取れるかは未検証です。
 
 - **コントロールプレーン**は AWS 管理アカウントの VPC で動作し、各 AZ の Intra subnet（/28）に作られる
   X-ENI 経由でノードと通信します（ノード → API server、API server → kubelet の `logs` / `exec` / webhook）。
@@ -59,6 +68,8 @@ HyperPod の構成は [SageMaker HyperPod](#sagemaker-hyperpodenvseks-hyperpod) 
 - **VPC フローログ**は S3 に保存します（7 日で削除）。
 - **カスタムネットワーキング**では、ノードは Private subnet（10.0.x.x）、Pod は Pod subnet（100.64.x.x）から IP を受け取ります。
   ノードと同じ AZ の ENIConfig を見て、Pod 用 ENI をその AZ の Pod subnet に作ります。
+- **HyperPod** のインスタンスは SageMaker のサービスアカウントで動き、ENI だけがこの VPC の Private subnet に入って
+  EKS のノードとして参加します。サブネットは渡した中から HyperPod が選びます（図では AZ d）。
 
 ### Karpenter の動き
 
@@ -414,8 +425,8 @@ tofu destroy
 ## 構成図の更新
 
 構成図は [AWS Architecture Icons](https://aws.amazon.com/jp/architecture/icons/) を使って生成しています。
-アイコンパッケージを展開して実行すると、`docs/architecture-eks.svg`、`docs/architecture-gpu.svg`、
-`docs/architecture-custom-networking.svg` を出力します（HyperPod は README 内の Mermaid 図のみ）。
+アイコンパッケージを展開して実行すると、`docs/architecture-*.svg`（EKS のみ・GPU・カスタムネットワーキング・
+HyperPod・HyperPod + カスタムネットワーキングの 5 枚）を出力します。
 
 ```sh
 python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxxx
