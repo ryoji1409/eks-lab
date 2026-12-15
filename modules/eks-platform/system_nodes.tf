@@ -1,5 +1,5 @@
 ################################################################################
-# システム用マネージドノードグループ（Karpenter controller / CoreDNS）
+# システム用マネージドノードグループ（Karpenter controller / CoreDNS / AWS Load Balancer Controller）
 # アプリケーション用ノードは Karpenter が起動する（karpenter.tf）。
 ################################################################################
 module "system_node_group" {
@@ -31,6 +31,11 @@ module "system_node_group" {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
+  }
+
+  # SSH ではなく SSM Session Manager でノードに入る（Karpenter のノードと同じ）
+  iam_role_additional_policies = {
+    AmazonSSMManagedInstanceCore = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
   }
 
   labels = {
