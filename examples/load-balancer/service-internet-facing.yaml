@@ -1,0 +1,22 @@
+# インターネット向けの NLB（パブリックサブネット = kubernetes.io/role/elb に作られる）
+#   loadBalancerSourceRanges を自分の IP に書き換えてから apply する
+#   kubectl apply -f examples/load-balancer/service-internet-facing.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-public
+  namespace: lb-demo
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+spec:
+  type: LoadBalancer
+  loadBalancerClass: service.k8s.aws/nlb
+  # NLB のセキュリティグループで許可する送信元（必ず絞る）
+  loadBalancerSourceRanges:
+    - 203.0.113.10/32
+  selector:
+    app: web
+  ports:
+    - port: 80
+      targetPort: 80

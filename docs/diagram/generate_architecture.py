@@ -274,7 +274,7 @@ def build(icons, variant="eks") -> str:
 
         # システム用 MNG（2 台、最大 3 台）
         mng_opacity = 1.0 if i < 2 else 0.4
-        mng_label = "System MNG\nt4g.medium 等\nSpot / Graviton\nKarpenter・CoreDNS" if i < 2 else "System MNG\n(max 3 時)"
+        mng_label = "System MNG\nt4g.medium 等\nSpot / Graviton\nKarpenter・CoreDNS\nLB Controller" if i < 2 else "System MNG\n(max 3 時)"
         s.add(f'<rect x="{lx_col - 60}" y="{priv_y + 40}" width="120" height="150" fill="none" '
               f'stroke="{C_GRAY}" stroke-dasharray="3 3"/>')
         s.node("ec2", lx_col, priv_y + 50, mng_label, opacity=mng_opacity, size_text=11)

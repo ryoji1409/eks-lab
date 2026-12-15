@@ -1,0 +1,31 @@
+# AWS Load Balancer Controller の動作確認用アプリ（nginx）
+#   kubectl apply -f examples/load-balancer/app.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lb-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: lb-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: nginx
+          image: public.ecr.aws/nginx/nginx:stable # Docker Hub のレート制限を避けて ECR Public から取得
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi

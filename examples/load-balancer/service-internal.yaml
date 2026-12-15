@@ -1,0 +1,20 @@
+# VPC 内・オンプレミス（Transit Gateway の先）向けの NLB
+#   - 通常の構成     : プライベートサブネット（kubernetes.io/role/internal-elb）に作られる
+#   - eks-small-vpc  : ルーティング可能な /24 のサブネットに作られ、オンプレミスから届く
+#   kubectl apply -f examples/load-balancer/service-internal.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-internal
+  namespace: lb-demo
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip # Pod の IP に直接転送（VPC CNI ならこれが基本）
+spec:
+  type: LoadBalancer
+  loadBalancerClass: service.k8s.aws/nlb # AWS Load Balancer Controller に処理させる
+  selector:
+    app: web
+  ports:
+    - port: 80
+      targetPort: 80

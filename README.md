@@ -24,6 +24,8 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 │   ├── custom_networking.tf     # enable_custom_networking = true のときだけ作られる
 │   ├── security.tf              # VPC フローログ, S3 ゲートウェイエンドポイント
 │   ├── small_vpc.tf             # nonroutable_cidr を指定したときだけ作られる
+│   ├── lb_controller.tf         # AWS Load Balancer Controller
+│   ├── policies/                # 公式の IAM ポリシー（AWS Load Balancer Controller）
 │   └── variables.tf             # 細かい調整項目はここ（既定値はコスト優先）
 ├── envs/
 │   ├── eks/                     # EKS のみ
@@ -32,6 +34,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 │   ├── eks-hyperpod/            # + hyperpod.tf, lifecycle/, scripts/
 │   └── eks-small-vpc/           # main.tf で vpc_cidr = /24, nonroutable_cidr = 100.64.0.0/16
 │       └── tests/               # 各環境にモックで plan するテスト
+├── examples/load-balancer/      # NLB（internal / internet-facing）を試すマニフェスト
 └── docs/                        # 構成図
 ```
 
@@ -111,11 +114,12 @@ AWS の参考実装（[awsome-distributed-ai の hyperpod-eks-tf](https://github
 
 - **コントロールプレーン**は AWS 管理アカウントの VPC で動作し、各 AZ の Intra subnet（/28）に作られる
   X-ENI 経由でノードと通信します（ノード → API server、API server → kubelet の `logs` / `exec` / webhook）。
-- **システムノード**（マネージドノードグループ、Graviton・Spot、2 台）には Karpenter controller と CoreDNS だけを載せます。
+- **システムノード**（マネージドノードグループ、Graviton・Spot、2 台）には Karpenter controller・CoreDNS・AWS Load Balancer Controller だけを載せます。
 - **アプリ用ノード**は Karpenter が Pod の要求に応じて起動し、不要になれば削除します（Spot 優先、Graviton / x86 の安い方）。
 - **GPU ノード**は GPU を要求する Pod が来たときだけ起動します（0 台から）。taint を付けているので GPU 以外の Pod は載りません。
 - **外向き通信**は既定で fck-nat（OSS の NAT インスタンス）経由です。
-- **ELB** は Service（type: LoadBalancer）や Ingress を作成したときに Public subnet に作られます。
+- **ELB** は Service（type: LoadBalancer）や Ingress を作成したときに、AWS Load Balancer Controller が作ります。
+  internet-facing は Public subnet、internal はプライベート側（小さい VPC ではルーティング可能な /24）に作られます。
 - **S3 宛ての通信**（ECR のイメージ本体を含む）は S3 ゲートウェイエンドポイント経由で、NAT を通りません。
 - **VPC フローログ**は S3 に保存します（7 日で削除）。
 - **カスタムネットワーキング**では、ノードは Private subnet（10.0.x.x）、Pod は Pod subnet（100.64.x.x）から IP を受け取ります。
@@ -285,6 +289,58 @@ kubectl scale deployment inflate --replicas=5
 kubectl get nodeclaims -w             # Karpenter がノードを起動する
 kubectl delete deployment inflate     # 1 分後に統合されノードが削除される
 ```
+
+## ロードバランサー（AWS Load Balancer Controller）
+
+[AWS Load Balancer Controller](https://kubernetes-sigs.github.io/aws-load-balancer-controller/)（`lb_controller.tf`）を全環境に入れています。
+Service（type: LoadBalancer）から NLB、Ingress から ALB を作ります。
+入れないと EKS 標準の仕組みで古い Classic Load Balancer が作られ、Pod の IP へ直接転送する（`target-type: ip`）こともできません。
+ELB は AWS の基盤なので、コントローラーも AWS 公式のものを使います。
+
+| 項目 | 設定 |
+|---|---|
+| バージョン | チャート 3.8.0（`aws_load_balancer_controller_version`） |
+| 権限 | Pod Identity。IAM ポリシーは公式のものをそのまま `policies/` に置いている |
+| 載せるノード | システムノード（Karpenter が作るノードに依存しない） |
+| リージョン・VPC | 明示している（IMDS のホップ制限が 1 なので、Pod から EC2 メタデータを取れないため） |
+| 無効にする | `enable_aws_load_balancer_controller = false` |
+
+### ELB が作られるサブネット
+
+コントローラーはサブネットのタグで作る先を決めます（OpenTofu 側でタグを付けています）。
+
+| scheme | タグ | 通常の構成 | 小さい VPC（`eks-small-vpc`） |
+|---|---|---|---|
+| internet-facing | `kubernetes.io/role/elb` | Public subnet | Public subnet（100.64.192.0/24 など） |
+| internal | `kubernetes.io/role/internal-elb` | Private subnet（ノードと同じ） | Routable subnet（10.0.0.0/26 など）。**オンプレミスから届く** |
+
+### 試す
+
+```sh
+kubectl apply -f examples/load-balancer/app.yaml
+kubectl apply -f examples/load-balancer/service-internal.yaml
+# internet-facing は loadBalancerSourceRanges を自分の IP に書き換えてから
+kubectl apply -f examples/load-balancer/service-internet-facing.yaml
+
+kubectl -n lb-demo get svc        # EXTERNAL-IP に NLB の DNS 名が出る（数分かかる）
+
+# internal: クラスター内（VPC 内）から確認
+kubectl -n lb-demo run client --rm -it --image=public.ecr.aws/docker/library/busybox:stable --restart=Never -- \
+  wget -qO- "http://$(kubectl -n lb-demo get svc web-internal -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
+
+# internet-facing: 手元から確認
+curl "http://$(kubectl -n lb-demo get svc web-public -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
+
+kubectl delete namespace lb-demo  # NLB も削除される
+```
+
+### 注意
+
+- NLB は 1 つあたり約 $18/月 + 通信量に応じた料金がかかります。試したら消してください
+- コントローラーが作った ELB・セキュリティグループは OpenTofu の管理外です。`tofu destroy` の前に Service・Ingress を消し、
+  ELB が消えたことを確認してください（コントローラーを先に消すと ELB が残り、VPC を削除できません）
+- バージョンを上げるときは、同じバージョンの[公式 IAM ポリシー](https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/main/docs/install/iam_policy.json)で
+  `policies/aws-load-balancer-controller.json` も更新してください
 
 ## GPU（`envs/eks-gpu`）
 
@@ -670,6 +726,7 @@ Karpenter が起動したノードは OpenTofu の管理外です。先にワー
 
 ```sh
 kubectl delete svc,ingress --all -A   # ELB が残ると VPC を削除できない
+aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName'   # 空になるまで待つ
 kubectl delete nodepool --all
 kubectl get nodeclaims                # 空になるまで待つ
 tofu destroy
@@ -679,6 +736,7 @@ tofu destroy
 
 `kubernetes_version` を 1 つずつ上げます。Karpenter は
 [互換性表](https://karpenter.sh/docs/upgrading/compatibility/) を確認し、先に `karpenter_version` を上げてください。
+AWS Load Balancer Controller は、IAM ポリシー（`policies/`）もあわせて更新します。
 
 ## 構成図の更新
 

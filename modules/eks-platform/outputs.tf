@@ -68,3 +68,8 @@ output "private_nat_gateway_id" {
   description = "プライベート NAT Gateway の ID（作っていなければ null）"
   value       = try(aws_nat_gateway.private[0].id, null)
 }
+
+output "aws_load_balancer_controller_ready" {
+  description = "AWS Load Balancer Controller のインストール完了を示す値（無効時は null）"
+  value       = try(helm_release.lbc[0].id, null)
+}

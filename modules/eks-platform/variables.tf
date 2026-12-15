@@ -210,3 +210,18 @@ variable "transit_gateway_id" {
   type        = string
   default     = null
 }
+
+################################################################################
+# AWS Load Balancer Controller（lb_controller.tf）
+################################################################################
+variable "enable_aws_load_balancer_controller" {
+  description = "true で AWS Load Balancer Controller を入れる（Service type: LoadBalancer で NLB、Ingress で ALB を作る）"
+  type        = bool
+  default     = true
+}
+
+variable "aws_load_balancer_controller_version" {
+  description = "AWS Load Balancer Controller の Helm チャートのバージョン。上げるときは policies/aws-load-balancer-controller.json も同じバージョンの公式ポリシーに更新する"
+  type        = string
+  default     = "3.8.0"
+}
