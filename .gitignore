@@ -10,3 +10,6 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 .cache/
+
+# macOS
+.DS_Store
