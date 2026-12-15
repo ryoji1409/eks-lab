@@ -58,3 +58,13 @@ output "flow_log_bucket" {
   description = "VPC フローログの保存先 S3 バケット（無効時は null）"
   value       = var.enable_flow_logs ? aws_s3_bucket.flow_logs[0].id : null
 }
+
+output "routable_subnets" {
+  description = "小さい VPC モードのルーティング可能なサブネット（AZ 名 => サブネット ID）。オンプレミス向け ELB 用"
+  value       = { for az, s in aws_subnet.routable : az => s.id }
+}
+
+output "private_nat_gateway_id" {
+  description = "プライベート NAT Gateway の ID（作っていなければ null）"
+  value       = try(aws_nat_gateway.private[0].id, null)
+}

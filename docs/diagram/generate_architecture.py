@@ -39,6 +39,7 @@ ICON_FILES = {
     "vpce": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Endpoints_48.svg",
     "flowlogs": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-VPC_Flow-Logs_48.svg",
     "sagemaker": "Architecture-Service-Icons_*/Arch_Artificial-Intelligence/48/Arch_Amazon-SageMaker-AI_48.svg",
+    "ssm": "Resource-Icons_*/Res_Management-Governance/Res_AWS-Systems-Manager_Session-Manager_48.svg",
     "sm_train": "Resource-Icons_*/Res_Artificial-Intelligence/Res_Amazon-SageMaker-AI_Train_48.svg",
 }
 
@@ -138,23 +139,34 @@ class Svg:
 
 
 VARIANTS = {
-    # name: (タイトルの追記, envs のディレクトリ（None = 構想のみ）, gpu, カスタムネットワーキング, HyperPod)
-    "eks": ("", "eks", False, False, False),
-    "gpu": (" + GPU", "eks-gpu", True, False, False),
-    "cn": (" + カスタムネットワーキング", "eks-custom-networking", False, True, False),
-    "hp": (" + SageMaker HyperPod", "eks-hyperpod", False, False, True),
-    "hpcn": (" + SageMaker HyperPod + カスタムネットワーキング", None, False, True, True),
+    # name: (タイトルの追記, envs のディレクトリ（None = 構想のみ）, gpu, カスタムネットワーキング, HyperPod, 完全プライベート, 小さい VPC)
+    "eks": ("", "eks", False, False, False, False, False),
+    "gpu": (" + GPU", "eks-gpu", True, False, False, False, False),
+    "cn": (" + カスタムネットワーキング", "eks-custom-networking", False, True, False, False, False),
+    "hp": (" + SageMaker HyperPod", "eks-hyperpod", False, False, True, False, False),
+    "hpcn": (" + SageMaker HyperPod + カスタムネットワーキング", None, False, True, True, False, False),
+    "private": ("・完全プライベート", None, False, False, False, True, False),
+    "privhp": ("・完全プライベート + SageMaker HyperPod", None, False, False, True, True, False),
+    "small": ("・小さい VPC（オンプレミスからルーティングできるのは /24 のみ）", "eks-small-vpc", False, False, False, False, True),
 }
 
 C_SM = "#01A88D"  # SageMaker（AI/ML カテゴリ）の色
 
 POD_CIDRS = ["100.64.0.0/18", "100.64.64.0/18", "100.64.128.0/18"]
 
+# 小さい VPC モード（envs/eks-small-vpc）のサブネット
+SMALL_NODE_CIDRS = POD_CIDRS
+SMALL_PUBLIC_CIDRS = ["100.64.192.0/24", "100.64.193.0/24", "100.64.194.0/24"]
+SMALL_INTRA_CIDRS = ["10.0.0.192/28", "10.0.0.208/28", "10.0.0.224/28"]
+SMALL_ROUTABLE_CIDRS = ["10.0.0.0/26", "10.0.0.64/26", "10.0.0.128/26"]
+C_NONROUTE_FILL = "#F3EDFF"
+
 
 def build(icons, variant="eks") -> str:
-    title_suffix, env_dir, gpu, cn, hp = VARIANTS[variant]
-    ex = 125 if (gpu or hp) else 0  # GPU / HyperPod ノード段の追加分（プライベートサブネット内）
-    pex = 150 if cn else 0          # Pod サブネット段の追加分
+    title_suffix, env_dir, gpu, cn, hp, priv, small = VARIANTS[variant]
+    hpsub = hp and priv              # HyperPod 専用サブネット（AWS の参考構成）を描く
+    ex = 125 if (gpu or (hp and not hpsub)) else 0  # GPU / HyperPod ノード段の追加分（プライベートサブネット内）
+    pex = 150 if (cn or hpsub or small) else 0               # Pod サブネット / HyperPod サブネット段の追加分
     hpw = 250 if hp else 0          # HyperPod（SageMaker 側）列の追加分
     W, H = 1620 + hpw, 1175 + ex + pex
     s = Svg(W, H, icons)
@@ -165,12 +177,18 @@ def build(icons, variant="eks") -> str:
         s.text(20, 56, f"Amazon EKS 1.37 + Karpenter{title_suffix}（OpenTofu: envs/{env_dir}）", size=13, color="#414D5C")
     else:
         s.text(20, 56, f"Amazon EKS 1.37 + Karpenter{title_suffix}（構想: envs は未作成）", size=13, color="#414D5C")
-        s.text(640, 34, "※ HyperPod ノードでのカスタムネットワーキングは AWS ドキュメントに記載がなく、動作は未検証",
-               size=13, weight="bold", color="#D13212")
+        if hp and cn:
+            s.text(640, 34, "※ HyperPod ノードでのカスタムネットワーキングは AWS ドキュメントに記載がなく、動作は未検証",
+                   size=13, weight="bold", color="#D13212")
+        if priv:
+            s.text(640, 34, "※ インターネットへの経路なし（IGW・NAT なし）。AWS API へは VPC エンドポイント、イメージは ECR（プライベート）から",
+                   size=13, weight="bold", color="#D13212")
 
     # 外部: 管理者 / インターネット
     s.node("user", 80, 130, "管理者\n(kubectl / tofu)")
-    s.text(80, 700, "Internet", size=14, anchor="middle", weight="bold", color=C_GRAY)
+    inet_x = 45 if small else 80  # 小さい VPC では左側に「オンプレミス」も置くので寄せる
+    if not priv:
+        s.text(inet_x, 700, "Internet", size=14, anchor="middle", weight="bold", color=C_GRAY)
 
     # AWS Cloud / Region
     s.group(170, 80, 1430 + hpw, 1080 + ex + pex, C_CLOUD, "AWS Cloud", icon="cloud")
@@ -182,13 +200,17 @@ def build(icons, variant="eks") -> str:
             dashed=True, fill="#F7F8F8", label_color="#414D5C")
     s.node("eks", 290, 192, "Amazon EKS\nKubernetes 1.37", size=44)
     s.text(370, 210, "API server / etcd / scheduler / controller-manager", size=12)
-    s.text(370, 230, "・Public endpoint: endpoint_public_access_cidrs のみ許可", size=11, color="#414D5C")
+    if priv:
+        s.text(370, 230, "・Public endpoint: 無効（endpoint_public_access = false）", size=11, color="#D13212")
+    else:
+        s.text(370, 230, "・Public endpoint: endpoint_public_access_cidrs のみ許可", size=11, color="#414D5C")
     s.text(370, 246, "・Private endpoint: VPC 内（ノード）からは X-ENI 経由", size=11, color="#414D5C")
     s.text(370, 262, "・認証: アクセスエントリ（authentication_mode = API）", size=11, color="#414D5C")
 
-    # 管理者 → パブリックエンドポイント
-    s.arrow([(110, 160), (cp_x, 200)])
-    s.text(160, 238, "HTTPS\n(CIDR 制限)", size=11, anchor="end", color=C_ARROW, italic=True)
+    if not priv:
+        # 管理者 → パブリックエンドポイント
+        s.arrow([(110, 160), (cp_x, 200)])
+        s.text(160, 238, "HTTPS\n(CIDR 制限)", size=11, anchor="end", color=C_ARROW, italic=True)
 
     # 凡例
     lx, ly = 20, 300
@@ -199,10 +221,21 @@ def build(icons, variant="eks") -> str:
     s.text(lx + 48, ly + 40, "X-ENI 接続", size=11)
     s.add(f'<rect x="{lx + 8}" y="{ly + 50}" width="24" height="18" fill="#FFF" stroke="{C_GRAY}" opacity="0.5"/>')
     s.text(lx + 48, ly + 64, "半透明 =\n条件付き", size=11)
+    if small:
+        s.add(f'<rect x="{lx + 8}" y="{ly + 92}" width="24" height="18" fill="#E6F6F7" stroke="{C_PRIVATE}"/>')
+        s.text(lx + 48, ly + 105, "オンプレミスから\nルーティング可", size=11)
+        s.add(f'<rect x="{lx + 8}" y="{ly + 132}" width="24" height="18" fill="{C_NONROUTE_FILL}" stroke="{C_VPC}"/>')
+        s.text(lx + 48, ly + 145, "非ルーティング\n(100.64)", size=11)
 
     # VPC（右端にゲートウェイエンドポイントとフローログを置くため、AZ 列より少し広い）
     vx, vy, vw, vh = 215, 310, 1000, 770 + ex + pex
     vpc_label = "VPC 10.0.0.0/16" + (" + 100.64.0.0/16（セカンダリ CIDR: Pod 用）" if cn else "")
+    if hpsub:
+        vpc_label += " + 10.1.0.0/16（セカンダリ CIDR: HyperPod 用）"
+    if small:
+        vpc_label = "VPC 10.0.0.0/24（オンプレミスからルーティング可）+ 100.64.0.0/16（セカンダリ CIDR: 非ルーティング）"
+    if priv:
+        vpc_label += "（インターネットへの経路なし）"
     s.group(vx, vy, vw, vh, C_VPC, vpc_label, icon="vpc")
 
     # AZ 列
@@ -224,15 +257,20 @@ def build(icons, variant="eks") -> str:
         # Intra（クラスターサブネット）
         s.group(ax + 10, intra_y, sub_w, intra_h, C_PRIVATE, "Intra subnet /28",
                 icon="private_subnet", fill="#E6F6F7")
-        s.text(ax + 22, intra_y + 50, "クラスター用\n（X-ENI 専用）", size=11, color="#414D5C")
+        intra_txt = "クラスター用\n（X-ENI 専用）" + (f"\n{SMALL_INTRA_CIDRS[i]}" if small else "")
+        s.text(ax + 22, intra_y + 50, intra_txt, size=11, color="#414D5C")
         s.node("eni", rx_col, intra_y + 35, "X-ENI", size=40, size_text=11)
 
         # コントロールプレーン ↔ X-ENI
         s.arrow([(rx_col, cp_y + cp_h), (rx_col, intra_y + 33)], dashed=True, both=True)
 
         # Private subnet
-        s.group(ax + 10, priv_y, sub_w, priv_h, C_PRIVATE, "Private subnet /20",
-                icon="private_subnet", fill="#E6F6F7")
+        if small:
+            s.group(ax + 10, priv_y, sub_w, priv_h, C_VPC, f"Node {SMALL_NODE_CIDRS[i]}",
+                    icon="private_subnet", fill=C_NONROUTE_FILL, label_color="#6B2FD9")
+        else:
+            s.group(ax + 10, priv_y, sub_w, priv_h, C_PRIVATE, "Private subnet /20",
+                    icon="private_subnet", fill="#E6F6F7")
 
         # システム用 MNG（2 台、最大 3 台）
         mng_opacity = 1.0 if i < 2 else 0.4
@@ -256,7 +294,7 @@ def build(icons, variant="eks") -> str:
             s.text(ax + 88, gy + 40, "g6 / g5 / g4dn・Spot 優先\n要求時のみ起動（0 台から）\ntaint: nvidia.com/gpu\nNVIDIA device plugin (OSS)",
                    size=11, color="#414D5C")
 
-        if hp:
+        if hp and not hpsub:
             # HyperPod ノード（SageMaker 側のインスタンスの ENI がこの VPC に入る）
             hy = priv_y + 200
             here = i == 2
@@ -277,9 +315,17 @@ def build(icons, variant="eks") -> str:
         priv_y_txt = priv_y + ex
         s.text(cx, priv_y_txt + 222, "IMDSv2（hop 1）・NetworkPolicy 有効", size=11, anchor="middle", color="#414D5C")
         pod_ip = "Pod IP は下の Pod subnet から割当" if cn else "Pod IP は VPC CNI でサブネットから割当"
+        if small:
+            pod_ip = "Pod IP もこのサブネットから割当"
         s.text(cx, priv_y_txt + 240, pod_ip, size=11, anchor="middle", color="#414D5C")
         if i == 0:
             s.text(cx, priv_y_txt + 258, "API へは X-ENI（private endpoint）経由", size=11, anchor="middle", color="#414D5C")
+        elif small:
+            s.text(cx, priv_y_txt + 258, "インターネットへは AZ a の NAT 経由", size=11, anchor="middle", color="#414D5C")
+            s.text(cx, priv_y_txt + 274, "オンプレミスへは Private NAT GW 経由", size=10, anchor="middle", color=C_GRAY)
+        elif priv:
+            s.text(cx, priv_y_txt + 258, "AWS API へは VPC エンドポイント経由", size=11, anchor="middle", color="#414D5C")
+            s.text(cx, priv_y_txt + 274, "（同じ AZ のエンドポイント ENI）", size=10, anchor="middle", color=C_GRAY)
         else:
             s.text(cx, priv_y_txt + 258, "外向き通信は AZ a の NAT 経由", size=11, anchor="middle", color="#414D5C")
             s.text(cx, priv_y_txt + 274, "（nat_type=nat-gateway-per-az で各 AZ）", size=10, anchor="middle", color=C_GRAY)
@@ -295,9 +341,50 @@ def build(icons, variant="eks") -> str:
             s.text(ax + 82, pod_y + 52, f"ENIConfig: ap-northeast-1{az}\n（ノードの AZ と同名）\nSG: ノード SG\n外向きはノード IP に SNAT",
                    size=11, color="#414D5C")
 
+        # ルーティング可能なサブネット（小さい VPC モード）
+        if small:
+            s.group(ax + 10, pod_y, sub_w, pod_h, C_PRIVATE, f"Routable subnet {SMALL_ROUTABLE_CIDRS[i]}",
+                    icon="private_subnet", fill="#E6F6F7")
+            if i == 0:
+                s.node("nat", lx_col, pod_y + 40, "Private NAT GW\n（オンプレ向け・任意）", opacity=0.5, size_text=11)
+                # Private NAT → Transit Gateway → オンプレミス
+                s.arrow([(lx_col - 26, pod_y + 64), (150, pod_y + 64)], dashed=True)
+                s.text(145, pod_y + 30, "Transit GW\n経由で\nオンプレミス\nネットワーク", size=11, anchor="end",
+                       weight="bold", color=C_GRAY)
+            else:
+                s.text(lx_col, pod_y + 70, "（Private NAT は\nAZ a のみ）", size=10, anchor="middle", color=C_GRAY)
+            s.node("elb", rx_col - 10, pod_y + 40, "ELB\n(internal)", size_text=11, opacity=0.75)
+
+        # HyperPod 専用サブネット（1 AZ のみ。GPU インスタンスは 1 台で多くの IP を使うため大きく取る）
+        if hpsub:
+            if i == 2:
+                s.group(ax + 10, pod_y, sub_w, pod_h, C_SM, "HyperPod subnet 10.1.0.0/16",
+                        icon="private_subnet", fill="#E6F7F4", label_color="#017A66")
+                s.node("eni", ax + 45, pod_y + 42, "HyperPod\nノード ENI", size=40, size_text=11)
+                s.text(ax + 85, pod_y + 52, "ml.g5.xlarge・EKS に参加\nSG: クラスター + ノード SG\nEFA: SG 内の通信を許可\nGPU 1 台で数十 IP を使う",
+                       size=11, color="#414D5C")
+            else:
+                s.text(ax + az_w / 2, pod_y + 60, "（HyperPod subnet は 1 AZ のみ）", size=11, anchor="middle", color=C_GRAY)
+
+        if priv:
+            # エンドポイント用プライベートサブネット（インターフェイスエンドポイントの ENI・踏み台）
+            s.group(ax + 10, pub_y, sub_w, pub_h, C_PRIVATE, "Private subnet /24",
+                    icon="private_subnet", fill="#E6F6F7")
+            s.text(ax + 22, pub_y + 40, "管理用・VPC エンドポイント用", size=11, color="#414D5C")
+            if i == 0:
+                s.node("ec2_single", lx_col, pub_y + 55, "踏み台 EC2\n（SSM で接続）\nkubectl / tofu", size_text=11)
+            else:
+                s.node("elb", lx_col, pub_y + 55, "ELB（internal）\n(Service / Ingress\n作成時)", size_text=11, opacity=0.75)
+            s.node("vpce", rx_col, pub_y + 55, "Interface\nEndpoint ENI", size_text=11)
+            # ノード → エンドポイント
+            s.arrow([(rx_col + 40, priv_y_txt + 285), (rx_col + 40, pub_y + 79), (rx_col + 26, pub_y + 79)])
+            s.text(rx_col + 36, priv_y_txt + 300, "AWS API", size=11, anchor="end", color=C_ARROW, italic=True)
+            continue
+
         # Public subnet
-        s.group(ax + 10, pub_y, sub_w, pub_h, C_PUBLIC, "Public subnet /24",
-                icon="public_subnet", fill="#F2F6E8", label_color="#3F6B0A")
+        pub_label = f"Public {SMALL_PUBLIC_CIDRS[i]}" if small else "Public subnet /24"
+        s.group(ax + 10, pub_y, sub_w, pub_h, C_PUBLIC, pub_label,
+                icon="public_subnet", fill=C_NONROUTE_FILL if small else "#F2F6E8", label_color="#3F6B0A")
         s.node("elb", lx_col, pub_y + 45, "ELB\n(Service / Ingress\n作成時)", size_text=11, opacity=0.75)
         if i == 0:
             s.node("ec2_single", rx_col, pub_y + 45, "fck-nat (OSS)\nt4g.nano", size_text=11)
@@ -313,7 +400,7 @@ def build(icons, variant="eks") -> str:
             s.icon("igw", rx_col - 24, igw_cy - 24, 48)
             s.text(rx_col + 30, igw_cy + 20, "Internet Gateway", size=11)
             # IGW → Internet
-            s.arrow([(rx_col, igw_cy + 26), (rx_col, igw_cy + 45), (80, igw_cy + 45), (80, 712)])
+            s.arrow([(rx_col, igw_cy + 26), (rx_col, igw_cy + 45), (inet_x, igw_cy + 45), (inet_x, 712)])
 
     # VPC 右端: S3 ゲートウェイエンドポイント / フローログ
     ve = vx + vw
@@ -333,7 +420,27 @@ def build(icons, variant="eks") -> str:
     s.side("iam", rx + 15, 470, "IAM", iam_desc + (" / HyperPod 実行ロール" if hp else ""))
     s.side("eventbridge", rx + 15, 560, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
     s.side("sqs", rx + 15, 650, "Amazon SQS", "Karpenter 中断キュー\n（controller がポーリング）")
-    s.side("ecr", rx + 15, 760, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
+    if priv:
+        s.side("ecr", rx + 15, 760, "Amazon ECR（プライベート）", "pull through cache で\nECR Public 等のイメージを取得")
+        s.side("ssm", rx + 15, 870, "Systems Manager", "Session Manager（踏み台）\nAMI ID の解決（Karpenter）")
+        s.text(rx + 15, 940, "Karpenter の注意:\n・settings.isolatedVPC = true\n・IAM API のエンドポイントは無い\n　→ instanceProfile を事前作成\n・料金 API も届かない（内蔵の価格表）",
+               size=11, color="#414D5C")
+
+        # 管理者 → (Session Manager) → 踏み台
+        bast_y = pub_y + 79
+        s.arrow([(110, 175), (150, 175), (150, bast_y), (vx + 25 + 80 - 26, bast_y)])
+        s.text(140, 690, "Session\nManager\n経由で\n踏み台へ", size=11, anchor="end", color=C_ARROW, italic=True)
+
+        # エンドポイント ENI → 各 AWS API（PrivateLink）
+        ep_y = pub_y + 150
+        s.arrow([(az_x0 + 2 * (az_w + az_gap) + az_w - 10, ep_y), (rx + 13, ep_y)])
+        s.text(ve + 8, ep_y - 8, "PrivateLink", size=11, color=C_ARROW, italic=True)
+        ep_list = "エンドポイント: ec2 / ecr.api / ecr.dkr / sts /\neks / eks-auth / ssm / ssmmessages / sqs"
+        if hp:
+            ep_list += "\n+ HyperPod: logs / monitoring / ec2messages"
+        s.text(rx + 15, ep_y + 18, ep_list, size=11, color="#414D5C")
+    else:
+        s.side("ecr", rx + 15, 760, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
 
     # コントロールプレーン → KMS / CloudWatch Logs
     s.arrow([(cp_x + cp_w, 205), (rx + 13, 205)])
@@ -361,7 +468,7 @@ def build(icons, variant="eks") -> str:
         s.text(hx + 12, hy + 180, "・故障ノードは自動交換\n  （node_recovery = Automatic）\n・起動時に S3 の on_create.sh", size=11,
                color="#414D5C")
         # インスタンス ↔ VPC 内の ENI（AZ d の HyperPod ノード行）
-        row_y = priv_y + 200 + 55
+        row_y = (pod_y + 55) if hpsub else (priv_y + 200 + 55)
         az_d_right = az_x0 + 2 * (az_w + az_gap) + az_w - 25
         s.arrow([(hx, hy + 132), (hx - 15, hy + 132), (hx - 15, row_y), (az_d_right + 2, row_y)], dashed=True, both=True)
         s.text(ve + 12, row_y - 8, "ENI", size=11, anchor="middle", color=C_ARROW, italic=True)
@@ -382,6 +489,9 @@ def main():
         ("cn", "architecture-custom-networking.svg"),
         ("hp", "architecture-hyperpod.svg"),
         ("hpcn", "architecture-hyperpod-custom-networking.svg"),
+        ("private", "architecture-private.svg"),
+        ("privhp", "architecture-private-hyperpod.svg"),
+        ("small", "architecture-small-vpc.svg"),
     ]:
         out = args.out_dir / name
         out.write_text(build(icons, variant=variant), encoding="utf-8")

@@ -22,7 +22,7 @@ variable "tags" {
 # ネットワーク
 ################################################################################
 variable "vpc_cidr" {
-  description = "VPC の CIDR（サブネット分割は /16 を前提）"
+  description = "VPC の（プライマリ）CIDR。通常は /16 を前提に分割する。nonroutable_cidr を指定した小さい VPC モードでは /24 を前提に分割する"
   type        = string
   default     = "10.0.0.0/16"
 }
@@ -178,4 +178,35 @@ variable "enable_s3_gateway_endpoint" {
   description = "true で S3 ゲートウェイエンドポイントを作る（無料）。ECR のイメージ本体など S3 宛ての通信が NAT を通らなくなる"
   type        = bool
   default     = true
+}
+
+################################################################################
+# 小さい VPC モード（small_vpc.tf）
+# オンプレミスからルーティングできる CIDR が /24 しか無い場合の構成。
+#   - vpc_cidr（/24 など）      : コントロールプレーンの X-ENI・オンプレミス向け ELB・プライベート NAT Gateway
+#   - nonroutable_cidr（/16）   : ノード・Pod・パブリックサブネット（オンプレミスからは見えない）
+# 参考: https://aws.amazon.com/blogs/containers/addressing-ipv4-address-exhaustion-in-amazon-eks-clusters-using-private-nat-gateways/
+################################################################################
+variable "nonroutable_cidr" {
+  description = "指定すると小さい VPC モードになり、ノード・Pod をこのセカンダリ CIDR（例: 100.64.0.0/16）に置く。null なら通常の構成"
+  type        = string
+  default     = null
+}
+
+variable "enable_private_nat_gateway" {
+  description = "true でルーティング可能なサブネットにプライベート NAT Gateway を作り、onprem_cidrs 宛ての通信を /24 の IP に変換する（約 $45/月）"
+  type        = bool
+  default     = false
+}
+
+variable "onprem_cidrs" {
+  description = "オンプレミス・他の VPC の CIDR。ノードからの通信をプライベート NAT Gateway へ向ける"
+  type        = list(string)
+  default     = []
+}
+
+variable "transit_gateway_id" {
+  description = "オンプレミスへつなぐ Transit Gateway の ID。指定するとルーティング可能なサブネットから onprem_cidrs への経路を作る"
+  type        = string
+  default     = null
 }

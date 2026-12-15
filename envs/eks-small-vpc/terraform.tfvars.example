@@ -1,0 +1,27 @@
+region             = "ap-northeast-1"
+cluster_name       = "eks-lab-small"
+kubernetes_version = "1.37"
+
+# 必須: API サーバーにアクセスする端末のグローバル IP（curl -s https://checkip.amazonaws.com で確認）
+endpoint_public_access_cidrs = ["203.0.113.10/32"]
+
+# 必須: クラスター管理者。tofu を実行する IAM ロール/ユーザーを必ず含める。
+# IAM Identity Center の場合は assumed-role ではなく IAM ロールの ARN（パス部分を除く）を指定:
+#   arn:aws:iam::123456789012:role/AWSReservedSSO_AdministratorAccess_xxxx
+cluster_admin_principal_arns = ["arn:aws:iam::123456789012:role/Admin"]
+
+# fck-nat（最安）/ nat-gateway-single / nat-gateway-per-az（BPG 推奨）
+nat_type = "fck-nat"
+
+# オンプレミスからルーティングできる /24 と、ノード・Pod 用の非ルーティング CIDR
+vpc_cidr         = "10.0.0.0/24"
+nonroutable_cidr = "100.64.0.0/16"
+
+# オンプレミスにつなぐ場合（Transit Gateway が必要）
+# enable_private_nat_gateway = true
+# onprem_cidrs               = ["10.0.0.0/8", "172.16.0.0/12"]   # VPC 内宛ては local ルートが優先される
+# transit_gateway_id         = "tgw-0123456789abcdef0"
+
+tags = {
+  Owner = "me"
+}
