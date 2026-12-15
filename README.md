@@ -369,6 +369,39 @@ VPC CNI はノードに ENI（仮想 NIC）を付け、ENI に追加した IP �
 この「サブネットの IP が足りなくなる」ことへの対策が、カスタムネットワーキングや 100.64.0.0/16 の利用です。
 なお、HyperPod がサポートする CNI は VPC CNI だけです。
 
+### ENI と IP の上限
+
+ENI には IP を複数付けられます。1 つの ENI に **プライマリ IP が 1 個**と、**セカンダリ IP が複数**付き、
+VPC CNI はこのセカンダリ IP を Pod に配ります。ENI の数と ENI あたりの IP 数の上限はインスタンスタイプで決まります。
+
+| インスタンスタイプ | ENI 数 | ENI あたりの IP 数 | 最大 Pod 数 |
+|---|---|---|---|
+| t3.medium | 3 | 6 | 3 × (6 − 1) + 2 = **17** |
+| m5.large | 3 | 10 | 3 × (10 − 1) + 2 = **29** |
+| m5.xlarge | 4 | 15 | 4 × (15 − 1) + 2 = **58** |
+
+- 計算式は `ENI 数 × (ENI あたりの IP 数 − 1) + 2`
+  - **− 1**: 各 ENI のプライマリ IP は Pod に配らない
+  - **+ 2**: ノードの IP をそのまま使う Pod（`aws-node`・`kube-proxy`）の分
+- 上限の確認方法:
+
+```sh
+aws ec2 describe-instance-types --instance-types t3.medium m5.large \
+  --query 'InstanceTypes[].[InstanceType,NetworkInfo.MaximumNetworkInterfaces,NetworkInfo.Ipv4AddressesPerInterface]' \
+  --output table
+```
+
+ENI の性質で、この後の話に関係するもの:
+
+- **1 つの ENI は 1 つのサブネットに属し、付けられる IP もそのサブネットの範囲だけ**。
+  そのためカスタムネットワーキングで Pod を 100.64 に置くときは、ノードの ENI（10.x）に 100.64 の IP を足すのではなく、
+  100.64 のサブネットに別の ENI を作って付ける。プライマリ ENI を Pod に使えなくなるので、
+  上の式の「ENI 数」が 1 つ減る（t3.medium なら 17 → 12）
+- **セキュリティグループは ENI 単位で付く**。ENIConfig で SG を指定するのはこのため
+- **プレフィックス委任**（`ENABLE_PREFIX_DELEGATION=true`）を使うと、IP を 1 個ずつではなく /28（16 個）単位で ENI に付けるので、
+  同じ ENI 数でも Pod を多く載せられる（m5.large で 110 まで）。ただし連続した /28 の空きが必要なので、
+  小さいサブネットでは確保できなくなりやすい
+
 ### 100.64.0.0/16 とカスタムネットワーキングは別の話
 
 - **100.64.0.0/10** は、もともと通信事業者向けに予約されたアドレス範囲（RFC 6598）です。
