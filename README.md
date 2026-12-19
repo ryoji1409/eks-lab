@@ -16,6 +16,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 | 小さい VPC | `envs/eks-small-vpc` | オンプレミスからルーティングできる CIDR が /24 しか無い場合。ノード・Pod を 100.64.0.0/16 に置く |
 
 共通部分は `modules/eks-platform` にまとめ、各環境はそれを呼び出すだけです。state も環境ごとに別々です。
+コードの中身は「[コードの読み方（OpenTofu）](#コードの読み方opentofu)」で説明しています。
 
 ```
 .
@@ -25,6 +26,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 │   ├── security.tf              # VPC フローログ, S3 ゲートウェイエンドポイント
 │   ├── small_vpc.tf             # nonroutable_cidr を指定したときだけ作られる
 │   ├── lb_controller.tf         # AWS Load Balancer Controller
+│   ├── iam.tf                   # Pod Identity の信頼ポリシー, VPC CNI のロール
 │   ├── policies/                # 公式の IAM ポリシー（AWS Load Balancer Controller）
 │   └── variables.tf             # 細かい調整項目はここ（既定値はコスト優先）
 ├── envs/
@@ -973,6 +975,100 @@ tofu output routable_subnets       # オンプレミス向け ELB を置くサ�
   ALB はサブネットが /27 以上必要なので、Routable subnet は /26 にしています
 - プライベート NAT Gateway は検証用に 1 台（AZ a）です。本番では AZ ごとに置いてください
 - 100.64.0.0/10 をオンプレミスで既に使っている場合は、198.19.0.0/16 など別の非ルーティング用の範囲を選びます
+
+## コードの読み方（OpenTofu）
+
+ディレクトリ構成は「[構成は 5 つ](#構成は-5-つ)」を参照してください。
+共通部分はモジュールに 1 回だけ書き、環境ごとの違いは次のどちらかで表しています。
+- **変数を変える**：`eks-custom-networking`、`eks-small-vpc`
+- **環境側にファイルを足す**：`eks-gpu` の `gpu.tf`、`eks-hyperpod` の `hyperpod.tf`
+
+### 環境（`envs/xxx`）のファイル
+
+| ファイル | 役割 |
+|---|---|
+| `versions.tf` | OpenTofu とプロバイダのバージョン。リモート state（S3）の設定例はコメントで置いている |
+| `providers.tf` | AWS・Helm・kubectl プロバイダの設定 |
+| `main.tf` | `module "platform"` を呼び出す。共通タグもここで作る |
+| `variables.tf` | 環境ごとに変える値（クラスター名、リージョン、アクセスを許可する IP など） |
+| `terraform.tfvars.example` | 変数の記入例。コピーして `terraform.tfvars` にする（コミットしない） |
+| `outputs.tf` | `tofu output` で見る値 |
+| `tests/*.tftest.hcl` | AWS に接続しないモックのテスト |
+
+`providers.tf` の要点:
+
+- AWS プロバイダの `default_tags` で、作るリソースすべてに `Project`・`ManagedBy` タグが自動で付きます。
+- Helm と kubectl のプロバイダは、**同じ apply の中で作ったクラスター**（`module.platform.cluster_endpoint`）につなぎます。
+- 認証は `aws eks get-token` です。つまり「IAM の認証情報 → アクセスエントリ」の流れです（[IAM の考え方](#iam-の考え方aws-の権限と-kubernetes-の権限)）。
+- tofu を実行する人のロールが `cluster_admin_principal_arns` に入っていないと、ここで失敗します。
+
+### モジュール（`modules/eks-platform`）：作られる順番
+
+```
+① vpc.tf / nat.tf / small_vpc.tf / security.tf   ネットワーク
+        ▼
+② iam.tf → eks.tf                               クラスター本体＋ノード不要のアドオン
+        ▼
+③ custom_networking.tf                          ENIConfig（カスタムネットワーキングのときだけ）
+        ▼
+④ system_nodes.tf                               システムノード → CoreDNS
+        ▼
+⑤ karpenter.tf / lb_controller.tf               Helm でコントローラーを入れる → NodePool
+```
+
+| ファイル | 内容と見どころ |
+|---|---|
+| `vpc.tf` | 公式の VPC モジュールを使う。サブネットの CIDR は `cidrsubnet()` で計算する。`local.small_vpc` で切り方を 2 通りに分ける。サブネットのタグ（`kubernetes.io/role/elb`、`karpenter.sh/discovery`）を、LB Controller と Karpenter がサブネットを探すのに使う |
+| `nat.tf` | `nat_type = "fck-nat"` のときだけ fck-nat を作る（`count`）。NAT Gateway は VPC モジュール側で作る |
+| `small_vpc.tf` | 小さい VPC モードのときだけ作るもの（ルーティング可能なサブネット、プライベート NAT Gateway、オンプレミスへの経路） |
+| `security.tf` | フローログ用の S3 バケットとフローログ、S3 ゲートウェイエンドポイント |
+| `iam.tf` | Pod Identity の共通の信頼ポリシーと、VPC CNI（aws-node）のロール |
+| `eks.tf` | 公式の EKS モジュールを使う。アクセスエントリは変数の ARN の数だけ `for` で作る。アドオンは「ノードがなくても動くもの」だけ（`before_compute = true`）を入れる |
+| `custom_networking.tf` | Pod 用サブネットと ENIConfig（`for_each`。無効時は空の map なので何も作られない） |
+| `system_nodes.tf` | Karpenter を動かすための Graviton のマネージドノードグループと、CoreDNS |
+| `karpenter.tf` | ① `module "karpenter"`：AWS 側のロール・SQS・EventBridge ② `helm_release`：コントローラー本体 ③ `kubectl_manifest`：EC2NodeClass と NodePool |
+| `lb_controller.tf` | 公式の IAM ポリシー → ロール → Pod Identity の関連付けを作り、Helm で入れる |
+| `variables.tf` | すべての変数と既定値。オン・オフできる機能の一覧にもなっている |
+| `outputs.tf` | 環境側（`providers.tf`・`gpu.tf`・`hyperpod.tf`）に渡す値 |
+
+**順番を意識している理由**
+
+- CoreDNS は Pod なので、動かすノードが必要です。そのため EKS モジュールのアドオンには入れず、ノードの後（`system_nodes.tf`）で入れています。
+- ノードグループを EKS モジュールの外に出しているのも順番のためです。カスタムネットワーキングでは、ENIConfig ができてからノードを起動しないと、Pod が正しいサブネットから IP を取れません（`depends_on = [kubectl_manifest.eni_config]`）。
+- Karpenter と LB Controller は、システムノードと CoreDNS ができてから入れます。
+
+### 環境側に足しているファイル
+
+- `envs/eks-gpu/gpu.tf`
+  - GPU 用の EC2NodeClass と NodePool、NVIDIA device plugin を追加します。
+  - モジュールの出力（`module.platform.karpenter_node_iam_role_name` など）を受け取って使います。
+  - GPU は高いので、0 台から始め、空になったノードだけを消します（`WhenEmpty`）。
+- `envs/eks-hyperpod/hyperpod.tf`
+  - S3（ライフサイクルスクリプト）→ 実行ロール → 依存コンポーネント（Helm）→ HyperPod クラスター の順で作ります。
+  - HyperPod には通常の AWS プロバイダのリソースがないため、Cloud Control API の `awscc` プロバイダを使います。
+
+### よく使っている書き方
+
+| 書き方 | 使いどころ | 例 |
+|---|---|---|
+| `count = 条件 ? 1 : 0` | 1 つのものを作るか作らないか | `nat.tf`、`lb_controller.tf` |
+| `for_each = 条件 ? {...} : {}` | AZ ごとなど複数のものを条件付きで作る。キーが AZ 名なので、AZ を増やしても他が作り直されない | `custom_networking.tf`、`small_vpc.tf` |
+| `merge(条件 ? {...} : null, ...)` | オンの設定だけを足し合わせる（`merge` は `null` を無視する） | `eks.tf` の VPC CNI の設定 |
+| `cidrsubnet(親, 足すビット数, 番号)` | CIDR を手書きせず計算する。例: `/16` に 4 ビット足して `/20` の i 番目 | `vpc.tf` |
+| `setproduct()` | 「ルートテーブル × 宛先 CIDR」の全組み合わせを作る | `small_vpc.tf` |
+| `precondition` | 一緒に使えない変数の組み合わせを、plan の時点でエラーにする | `small_vpc.tf` |
+| `depends_on` | 参照だけでは表せない順番を指定する | ノード → CoreDNS → Karpenter |
+| モジュールの出力を参照する | 参照することで順番を作る | Pod サブネットが `module.vpc.vpc_secondary_cidr_blocks` を参照し、セカンダリ CIDR の追加を待つ |
+| `yamlencode()` / ヒアドキュメント | Helm の values や Kubernetes のマニフェストを書く | `lb_controller.tf` / `karpenter.tf` |
+| `mock_provider` | AWS に接続せずに plan を評価するテスト | `tests/*.tftest.hcl` |
+
+### 読む順番のおすすめ
+
+1. `envs/eks/main.tf` と `providers.tf`：入口
+2. `modules/eks-platform/variables.tf`：何を変えられるか
+3. `vpc.tf` → `eks.tf` → `system_nodes.tf` → `karpenter.tf`：基本の流れ
+4. `lb_controller.tf`、`iam.tf`、`security.tf`：付け足した機能
+5. `custom_networking.tf`、`small_vpc.tf`：応用
 
 ## テスト（モックで plan）
 
