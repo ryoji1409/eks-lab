@@ -25,22 +25,12 @@ resource "aws_iam_policy" "lbc" {
   tags = var.tags
 }
 
-# Pod Identity: EKS の Pod Identity Agent が、この ServiceAccount の Pod にロールの認証情報を渡す
-data "aws_iam_policy_document" "lbc_assume" {
-  statement {
-    actions = ["sts:AssumeRole", "sts:TagSession"]
-    principals {
-      type        = "Service"
-      identifiers = ["pods.eks.amazonaws.com"]
-    }
-  }
-}
-
+# Pod Identity: EKS の Pod Identity Agent が、この ServiceAccount の Pod にロールの認証情報を渡す（信頼ポリシーは iam.tf）
 resource "aws_iam_role" "lbc" {
   count = var.enable_aws_load_balancer_controller ? 1 : 0
 
   name_prefix        = "${var.cluster_name}-aws-lbc-"
-  assume_role_policy = data.aws_iam_policy_document.lbc_assume.json
+  assume_role_policy = data.aws_iam_policy_document.pod_identity_assume.json
 
   tags = var.tags
 }

@@ -200,13 +200,49 @@ aws ec2 describe-spot-price-history --region ap-northeast-1 \
 | fck-nat | 受信は VPC 内からのみ。SSH は無効 |
 | ノードへのログイン | SSH キーなし。SSM で入る |
 | IMDS | IMDSv2・hop limit 1（Pod からノードの IAM 認証情報を取れない） |
-| 認証・権限 | アクセスエントリのみ（作成者に自動で管理者権限を付けない）。Pod の権限は Pod Identity |
+| 認証・権限 | アクセスエントリのみ（作成者に自動で管理者権限を付けない）。Pod の権限は Pod Identity（VPC CNI を含む。下の「IAM」を参照） |
 | 暗号化・監査 | Secrets を KMS で暗号化。監査ログを CloudWatch Logs に出力 |
 | **NetworkPolicy** | VPC CNI の NetworkPolicy 機能を有効化（`enable_network_policy`） |
 | **VPC フローログ** | VPC 内の通信を S3 に記録。7 日で削除（`enable_flow_logs`, `flow_log_retention_days`） |
 | **S3 ゲートウェイエンドポイント** | S3 宛て（ECR のイメージ本体を含む）の通信を NAT を通さず AWS 内で済ませる（`enable_s3_gateway_endpoint`） |
 
 下の 3 つは `modules/eks-platform/variables.tf` の変数でオン・オフできます（既定はすべてオン）。
+
+### IAM
+
+EKS の IAM は「人 → クラスター」「Pod → AWS」「ノード → AWS」の 3 つに分けて考えます。
+原則はどれも、**長期の認証情報（アクセスキー）を使わず、必要な相手に必要な分だけ渡す**ことです。
+
+| 対象 | このリポジトリの設定 | 場所 |
+|---|---|---|
+| 人 → クラスター（kubectl） | アクセスエントリのみ（`authentication_mode = "API"`、`aws-auth` ConfigMap は使わない）。作成者に自動で管理者権限を付けず、`cluster_admin_principal_arns` のロールにだけ `AmazonEKSClusterAdminPolicy` を付ける | `eks.tf` |
+| Pod → AWS | **EKS Pod Identity**。ServiceAccount ごとに専用のロールを作る（Karpenter・AWS Load Balancer Controller・VPC CNI） | `karpenter.tf`、`lb_controller.tf`、`iam.tf` |
+| ノード → AWS | ノードの参加・ECR からの取得・SSM に必要な権限だけ。**VPC CNI の権限（`AmazonEKS_CNI_Policy`）はノードのロールに付けない** | `system_nodes.tf`、`karpenter.tf` |
+| Pod がノードの権限を使うのを防ぐ | IMDSv2 必須・hop limit 1 | 同上 |
+
+**VPC CNI の権限をノードのロールから外す理由**
+
+`AmazonEKS_CNI_Policy` は ENI の作成・削除や IP の割り当てができる強い権限です。
+ノードのロールに付けると、そのノードの IMDS に届くプロセスなら誰でも使えてしまいます。
+そこで aws-node（VPC CNI の DaemonSet）だけが Pod Identity でこの権限を受け取るようにしています（BPG 推奨）。
+IMDS の hop limit 1 と組み合わせると、普通の Pod はノードのロールにも CNI の権限にも届きません。
+
+確認:
+
+```sh
+# aws-node に関連付けられたロール
+aws eks list-pod-identity-associations --cluster-name <cluster_name> --namespace kube-system --service-account aws-node
+# ノードのロールに AmazonEKS_CNI_Policy が付いていないこと（Karpenter ノードのロール）
+aws iam list-attached-role-policies --role-name "$(tofu output -raw karpenter_node_iam_role_name)"
+```
+
+**注意**
+
+- 権限の受け渡しは Pod Identity Agent（`eks-pod-identity-agent` アドオン）が担います。ノード起動の直後は Agent が動き出すまで aws-node が数秒リトライすることがありますが、そのうち Ready になります。
+- 既存のクラスターに適用すると、ノードのロールから CNI ポリシーが外れるのと、aws-node に Pod Identity が付くのが同時に起こります。順番によっては一瞬 IP の割り当てが失敗するので、検証用クラスターで試してから適用してください。
+- HyperPod の実行ロールには、これまでどおり `AmazonEKS_CNI_Policy` を付けています（HyperPod のノードは SageMaker が管理するため）。HyperPod のノード上の aws-node が Pod Identity とノードのロールのどちらを使うかは未検証です。
+- 人の権限は今は「管理者」1 種類だけです。本番では IAM Identity Center（SSO）のロールを登録し、閲覧者（`AmazonEKSViewPolicy`）や namespace 単位の開発者（`AmazonEKSEditPolicy`、`access_scope.type = "namespace"`）などに分けてください。
+- CI から tofu を実行するなら、アクセスキーではなく GitHub Actions の OIDC でロールを引き受けます。
 
 ### NetworkPolicy を試す
 
@@ -253,6 +289,7 @@ aws s3 ls "s3://$(tofu output -raw flow_log_bucket)/AWSLogs/" --recursive | tail
 | VPC インターフェイスエンドポイント（ECR・STS など） | なし（NAT 経由） | 1 つあたり約 $10/月/AZ かかるため検証では省略。完全プライベートにするなら必要 |
 | ログの保管 | フローログ 7 日、コントロールプレーンログ 7 日、監査ログは audit / authenticator のみ | 保管期間の延長、別アカウントへの集約 |
 | HyperPod 実行ロール | AWS 管理ポリシー中心の簡略版 | 最小権限化（HyperPod の「注意」を参照） |
+| クラスターの権限の種類 | 管理者（`AmazonEKSClusterAdminPolicy`）のみ | 閲覧者・namespace 単位の開発者などのアクセスエントリを分ける。登録するのは SSO のロール |
 
 ## 前提
 

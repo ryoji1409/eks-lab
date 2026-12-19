@@ -23,3 +23,8 @@ output "flow_log_bucket" {
   description = "VPC フローログの保存先 S3 バケット"
   value       = module.platform.flow_log_bucket
 }
+
+output "karpenter_node_iam_role_name" {
+  description = "Karpenter が起動するノードの IAM ロール名"
+  value       = module.platform.karpenter_node_iam_role_name
+}

@@ -70,6 +70,11 @@ module "eks" {
     vpc-cni = {
       before_compute       = true
       configuration_values = local.vpc_cni_configuration
+      # aws-node の権限は Pod Identity で渡す（ノードのロールには CNI ポリシーを付けない。iam.tf）
+      pod_identity_association = [{
+        role_arn        = aws_iam_role.vpc_cni.arn
+        service_account = "aws-node"
+      }]
     }
   }
 

@@ -13,8 +13,11 @@ module "karpenter" {
   namespace                       = "kube-system"
   service_account                 = "karpenter"
 
+  # VPC CNI の権限は Pod Identity で aws-node に渡すので、ノードのロールには付けない（iam.tf）
+  node_iam_role_attach_cni_policy = false
+
   node_iam_role_additional_policies = {
-    AmazonSSMManagedInstanceCore = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+    AmazonSSMManagedInstanceCore = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
   }
 
   tags = var.tags

@@ -33,6 +33,9 @@ module "system_node_group" {
     http_put_response_hop_limit = 1
   }
 
+  # VPC CNI の権限は Pod Identity で aws-node に渡すので、ノードのロールには付けない（iam.tf）
+  iam_role_attach_cni_policy = false
+
   # SSH ではなく SSM Session Manager でノードに入る（Karpenter のノードと同じ）
   iam_role_additional_policies = {
     AmazonSSMManagedInstanceCore = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"

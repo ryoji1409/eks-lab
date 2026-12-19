@@ -38,3 +38,8 @@ output "private_nat_gateway_id" {
   description = "プライベート NAT Gateway の ID"
   value       = module.platform.private_nat_gateway_id
 }
+
+output "karpenter_node_iam_role_name" {
+  description = "Karpenter が起動するノードの IAM ロール名"
+  value       = module.platform.karpenter_node_iam_role_name
+}
