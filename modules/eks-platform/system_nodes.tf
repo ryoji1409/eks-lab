@@ -37,9 +37,10 @@ module "system_node_group" {
   iam_role_attach_cni_policy = false
 
   # SSH ではなく SSM Session Manager でノードに入る（Karpenter のノードと同じ）
-  iam_role_additional_policies = {
+  # 閉域構成では ECR pull through cache の権限も足す（private_cluster.tf）
+  iam_role_additional_policies = merge({
     AmazonSSMManagedInstanceCore = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
-  }
+  }, local.node_private_cluster_policies)
 
   labels = {
     # Karpenter を Karpenter 管理外のノードで動かすためのラベル

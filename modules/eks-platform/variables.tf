@@ -52,14 +52,16 @@ variable "fck_nat_instance_type" {
 ################################################################################
 # クラスターアクセス・ログ
 ################################################################################
-variable "endpoint_public_access_cidrs" {
-  description = "API サーバーのパブリックエンドポイントへのアクセスを許可する CIDR"
-  type        = list(string)
+variable "endpoint_public_access" {
+  description = "true で API サーバーのパブリックエンドポイントを有効にする（endpoint_public_access_cidrs の IP だけ許可）。false ならプライベートエンドポイントのみ"
+  type        = bool
+  default     = true
+}
 
-  validation {
-    condition     = length(var.endpoint_public_access_cidrs) > 0
-    error_message = "少なくとも 1 つの CIDR を指定してください（例: 自宅のグローバル IP/32）。"
-  }
+variable "endpoint_public_access_cidrs" {
+  description = "API サーバーのパブリックエンドポイントへのアクセスを許可する CIDR。endpoint_public_access = true のときは 1 つ以上必須（checks.tf）"
+  type        = list(string)
+  default     = []
 }
 
 variable "cluster_admin_principal_arns" {
@@ -168,8 +170,8 @@ variable "enable_flow_logs" {
   default     = true
 }
 
-variable "flow_log_retention_days" {
-  description = "フローログを S3 に残す日数（ライフサイクルルールで削除）"
+variable "log_retention_days" {
+  description = "ログ用 S3 バケット（フローログ・DNS クエリログ）にログを残す日数（ライフサイクルルールで削除）"
   type        = number
   default     = 7
 }
@@ -224,4 +226,113 @@ variable "aws_load_balancer_controller_version" {
   description = "AWS Load Balancer Controller の Helm チャートのバージョン。上げるときは policies/aws-load-balancer-controller.json も同じバージョンの公式ポリシーに更新する"
   type        = string
   default     = "3.8.0"
+}
+
+################################################################################
+# DNS Firewall・DNS クエリログ（dns_firewall.tf）
+# VPC の DNS（Route 53 Resolver）への問い合わせを、ドメイン単位で許可・拒否する
+################################################################################
+variable "enable_dns_firewall" {
+  description = "true で Route 53 Resolver DNS Firewall を VPC に関連付ける。既定では DNS トンネリングと DGA（DNS Firewall Advanced）だけを BLOCK する"
+  type        = bool
+  default     = true
+}
+
+variable "dns_firewall_confidence_threshold" {
+  description = "DNS トンネリング・DGA の検知の確度（LOW / MEDIUM / HIGH）。HIGH は誤検知が少ない"
+  type        = string
+  default     = "HIGH"
+
+  validation {
+    condition     = contains(["LOW", "MEDIUM", "HIGH"], var.dns_firewall_confidence_threshold)
+    error_message = "dns_firewall_confidence_threshold は LOW / MEDIUM / HIGH のいずれかです。"
+  }
+}
+
+variable "dns_firewall_default_action" {
+  description = <<-EOT
+    許可リスト（dns_firewall_allowed_domains）に無いドメインの扱い。
+    - null  : 何もしない（脅威の検知だけ）
+    - ALERT : 通すが、DNS クエリログに記録する（許可リストを作る間）
+    - BLOCK : 拒否する（閉域構成の完成形）
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.dns_firewall_default_action == null || contains(["ALERT", "BLOCK"], coalesce(var.dns_firewall_default_action, "ALERT"))
+    error_message = "dns_firewall_default_action は null / ALERT / BLOCK のいずれかです。"
+  }
+}
+
+variable "dns_firewall_allowed_domains" {
+  description = "dns_firewall_default_action を指定したときに許可するドメイン。AWS のサービス（VPC エンドポイントのプライベート DNS を含む）とノードのホスト名"
+  type        = list(string)
+  nullable    = false # null を渡したら既定値を使う
+  default = [
+    "amazonaws.com",
+    "*.amazonaws.com",
+    "api.aws",
+    "*.api.aws",
+    "*.compute.internal",
+    "*.in-addr.arpa",
+  ]
+}
+
+variable "dns_firewall_fail_open" {
+  description = "true なら DNS Firewall が応答できないとき問い合わせを通す（可用性優先）。false なら止める（セキュリティ優先）"
+  type        = bool
+  default     = true
+}
+
+variable "enable_dns_query_logs" {
+  description = "true で VPC の DNS クエリログ（Route 53 Resolver クエリログ）をログ用 S3 バケットに保存する。DNS Firewall の ALERT・BLOCK もここに記録される"
+  type        = bool
+  default     = true
+}
+
+################################################################################
+# 閉域構成（private_cluster.tf）
+# インターネットへの経路（IGW・NAT）を作らず、AWS API は VPC エンドポイント、
+# ECR Public のイメージは ECR の pull through cache 経由で取得する
+################################################################################
+variable "enable_private_cluster" {
+  description = "true でインターネットへの経路（IGW・NAT・パブリックサブネット）を作らず、インターフェイスエンドポイントと ECR pull through cache を作る"
+  type        = bool
+  default     = false
+}
+
+variable "interface_endpoint_services" {
+  description = "閉域構成で作るインターフェイスエンドポイント（com.amazonaws.<region>. の後ろ）。EKS・Karpenter・LB Controller・SSM に必要なもの"
+  type        = list(string)
+  default = [
+    "ec2",                  # ノードの起動、ENI・IP の割り当て（Karpenter、VPC CNI、LB Controller）
+    "ecr.api",              # イメージの取得（認証・マニフェスト）
+    "ecr.dkr",              # イメージの取得
+    "sts",                  # 認証
+    "eks",                  # ノードの参加、Karpenter
+    "eks-auth",             # Pod Identity
+    "ssm",                  # Session Manager、Karpenter の AMI 検索
+    "ssmmessages",          # Session Manager
+    "ec2messages",          # Session Manager
+    "sqs",                  # Karpenter の中断キュー
+    "elasticloadbalancing", # LB Controller
+  ]
+}
+
+variable "extra_interface_endpoint_services" {
+  description = "interface_endpoint_services に加えて作るインターフェイスエンドポイント（例: HyperPod 用の logs / monitoring）"
+  type        = list(string)
+  default     = []
+}
+
+variable "interface_endpoint_az_count" {
+  description = "インターフェイスエンドポイントを置く AZ の数（1〜3）。1 つあたり約 $10/月/AZ。1 にすると他の AZ のノードは AZ をまたいで使う"
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.interface_endpoint_az_count >= 1 && var.interface_endpoint_az_count <= 3
+    error_message = "interface_endpoint_az_count は 1〜3 です。"
+  }
 }

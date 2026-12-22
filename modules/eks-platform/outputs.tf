@@ -54,9 +54,39 @@ output "karpenter_ready" {
   value       = helm_release.karpenter.id
 }
 
-output "flow_log_bucket" {
-  description = "VPC フローログの保存先 S3 バケット（無効時は null）"
-  value       = var.enable_flow_logs ? aws_s3_bucket.flow_logs[0].id : null
+output "log_bucket" {
+  description = "ログ用 S3 バケット（VPC フローログ・DNS クエリログ。どちらも無効なら null）"
+  value       = try(aws_s3_bucket.logs[0].id, null)
+}
+
+output "private_route_table_ids" {
+  description = "ノード用サブネットのルートテーブル（S3 ゲートウェイエンドポイントの経路を含む）"
+  value       = module.vpc.private_route_table_ids
+}
+
+output "secondary_cidr_blocks" {
+  description = "VPC に関連付けたセカンダリ CIDR。参照すると関連付けの完了を待てる（環境側でサブネットを追加するとき用）"
+  value       = module.vpc.vpc_secondary_cidr_blocks
+}
+
+output "interface_endpoints" {
+  description = "閉域構成のインターフェイスエンドポイント（サービス名 => エンドポイント ID）"
+  value       = { for k, v in aws_vpc_endpoint.interface : k => v.id }
+}
+
+output "ecr_pull_through_cache_policy_arn" {
+  description = "ECR pull through cache を使うための IAM ポリシー（閉域構成のみ。HyperPod の実行ロールなどに付ける）"
+  value       = try(aws_iam_policy.ecr_pull_through_cache[0].arn, null)
+}
+
+output "ecr_public_cache_repository_prefix" {
+  description = "ECR Public のイメージを pull through cache で取るときのリポジトリの接頭辞（例: <これ>/karpenter/controller）"
+  value       = local.private_cluster ? local.ecr_public_cache_repo : null
+}
+
+output "dns_firewall_rule_group_id" {
+  description = "DNS Firewall のルールグループ ID（無効時は null）"
+  value       = try(aws_route53_resolver_firewall_rule_group.this[0].id, null)
 }
 
 output "routable_subnets" {

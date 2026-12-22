@@ -1,8 +1,8 @@
 ################################################################################
 # SageMaker HyperPod（EKS オーケストレーション）
 #
-# 既存の EKS クラスター（module.platform）に、SageMaker が管理する ml.* インスタンス群を
-# ノードとして参加させる。作成の流れ:
+# 既存の EKS クラスター（modules/eks-platform）に、SageMaker が管理する ml.* インスタンス群を
+# ノードとして参加させる。envs/eks-hyperpod と envs/eks-private から使う。作成の流れ:
 #
 #   1. S3 にライフサイクルスクリプトを置く
 #   2. HyperPod ノード用の実行ロール（IAM）を作る
@@ -12,7 +12,6 @@
 #
 # 参考: https://github.com/awslabs/awsome-distributed-ai （architectures/sagemaker-hyperpod-eks/terraform-modules）
 ################################################################################
-data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
@@ -100,7 +99,7 @@ data "aws_iam_policy_document" "hyperpod_execution" {
   statement {
     sid       = "PodIdentity"
     actions   = ["eks-auth:AssumeRoleForPodIdentity"]
-    resources = [module.platform.cluster_arn]
+    resources = [var.cluster_arn]
   }
 
   statement {
@@ -116,22 +115,35 @@ resource "aws_iam_role_policy" "hyperpod_execution" {
   policy = data.aws_iam_policy_document.hyperpod_execution.json
 }
 
+# 環境ごとに足すポリシー（例: 閉域構成の ECR pull through cache）
+resource "aws_iam_role_policy_attachment" "additional" {
+  for_each = var.additional_execution_role_policy_arns
+
+  role       = aws_iam_role.hyperpod_execution.name
+  policy_arn = each.value
+}
+
 ################################################################################
 # 3. HyperPod の依存コンポーネント（Helm）
 #    health-monitoring-agent / deep-health-check / job-auto-restart（HyperPod 固有）と、
 #    NVIDIA device plugin / Kubeflow Training Operator / MPI Operator（OSS）をまとめて入れる。
 #    多くは HyperPod ノードにだけ載る（nodeAffinity: sagemaker.amazonaws.com/compute-type）
 #
-#    チャートは事前に取得しておく: ./scripts/fetch-helm-chart.sh
+#    チャートは事前に取得しておく: modules/hyperpod/scripts/fetch-helm-chart.sh
 ################################################################################
 locals {
-  hyperpod_regional_values = "${var.hyperpod_helm_chart_path}/regional-values/values-${var.region}.yaml"
+  hyperpod_regional_values = "${var.helm_chart_path}/regional-values/values-${var.region}.yaml"
+}
+
+# EKS 側（ノード・CoreDNS など）の準備ができてから Helm チャートを入れるための目印
+resource "terraform_data" "cluster_ready" {
+  input = var.cluster_ready
 }
 
 resource "helm_release" "hyperpod_dependencies" {
   name              = "hyperpod-dependencies"
   namespace         = "kube-system"
-  chart             = var.hyperpod_helm_chart_path
+  chart             = var.helm_chart_path
   dependency_update = true
   wait              = false # HyperPod ノードができるまで DaemonSet は揃わない
 
@@ -145,7 +157,7 @@ resource "helm_release" "hyperpod_dependencies" {
     { name = "mlflow.enabled", value = "false" },
   ]
 
-  depends_on = [module.platform]
+  depends_on = [terraform_data.cluster_ready]
 }
 
 ################################################################################
@@ -156,27 +168,24 @@ resource "awscc_sagemaker_cluster" "this" {
 
   orchestrator = {
     eks = {
-      cluster_arn = module.platform.cluster_arn
+      cluster_arn = var.cluster_arn
     }
   }
 
   # 故障ノードの自動交換
-  node_recovery = var.hyperpod_node_recovery
+  node_recovery = var.node_recovery
 
-  # HyperPod ノードの ENI はプライベートサブネットに作られる。
-  # セキュリティグループ:
+  # HyperPod ノードの ENI は subnet_ids のサブネットに作られる。
+  # セキュリティグループは環境側で渡す。最低限:
   #   - クラスター SG: コントロールプレーン（X-ENI）と相互に通信できる
   #   - ノード SG    : システムノード・Karpenter ノードと相互に通信できる
   vpc_config = {
-    subnets = module.platform.private_subnets
-    security_group_ids = [
-      module.platform.cluster_primary_security_group_id,
-      module.platform.node_security_group_id,
-    ]
+    subnets            = var.subnet_ids
+    security_group_ids = var.security_group_ids
   }
 
   instance_groups = [
-    for g in var.hyperpod_instance_groups : merge(
+    for g in var.instance_groups : merge(
       {
         instance_group_name = g.name
         instance_type       = g.instance_type
@@ -200,12 +209,14 @@ resource "awscc_sagemaker_cluster" "this" {
     )
   ]
 
-  tags = [for k, v in local.tags : { key = k, value = v }]
+  # AWS プロバイダの default_tags は awscc には効かないので明示する
+  tags = [for k, v in var.tags : { key = k, value = v }]
 
   depends_on = [
     helm_release.hyperpod_dependencies,
     aws_s3_object.on_create,
     aws_iam_role_policy.hyperpod_execution,
     aws_iam_role_policy_attachment.hyperpod_managed,
+    aws_iam_role_policy_attachment.additional,
   ]
 }

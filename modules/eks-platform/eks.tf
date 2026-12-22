@@ -28,10 +28,11 @@ module "eks" {
   name               = var.cluster_name
   kubernetes_version = var.kubernetes_version
 
-  # パブリック＋プライベート。パブリック側は CIDR を制限（BPG）
-  endpoint_public_access       = true
+  # プライベートは常に有効（ノードは X-ENI 経由で使う）。
+  # パブリックは endpoint_public_access で切り替え、開けるときは CIDR を制限する（BPG。checks.tf）
+  endpoint_public_access       = var.endpoint_public_access
   endpoint_private_access      = true
-  endpoint_public_access_cidrs = var.endpoint_public_access_cidrs
+  endpoint_public_access_cidrs = var.endpoint_public_access ? var.endpoint_public_access_cidrs : null
 
   # 認証はアクセスエントリのみ（aws-auth ConfigMap は使わない）
   authentication_mode = "API"

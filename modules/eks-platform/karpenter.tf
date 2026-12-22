@@ -16,9 +16,13 @@ module "karpenter" {
   # VPC CNI の権限は Pod Identity で aws-node に渡すので、ノードのロールには付けない（iam.tf）
   node_iam_role_attach_cni_policy = false
 
-  node_iam_role_additional_policies = {
+  node_iam_role_additional_policies = merge({
     AmazonSSMManagedInstanceCore = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
-  }
+  }, local.node_private_cluster_policies)
+
+  # 閉域構成では IAM API のエンドポイントが無く、Karpenter がインスタンスプロファイルを作れない。
+  # 事前に作っておき、EC2NodeClass の instanceProfile で指定する
+  create_instance_profile = local.private_cluster
 
   tags = var.tags
 }
@@ -53,11 +57,19 @@ resource "helm_release" "karpenter" {
       interruptionQueue: ${module.karpenter.queue_name}
       # カスタムネットワーキングではノードのプライマリ ENI を Pod に使わないため、max-pods の計算から除く
       reservedENIs: "${var.enable_custom_networking ? 1 : 0}"
+      # 閉域構成: 料金 API・IAM API を呼ばない（料金は内蔵の価格表を使う）
+      isolatedVPC: ${local.private_cluster}
     EOT
   ]
 
+  # 閉域構成: イメージを ECR Public ではなく ECR の pull through cache（private_cluster.tf）から取る。
+  # キャッシュは元と同じマニフェストなので、チャートが指定する digest のままで取れる
+  set = local.private_cluster ? [
+    { name = "controller.image.repository", value = "${local.ecr_public_cache_repo}/karpenter/controller" },
+  ] : []
+
   # controller はシステムノード上で動く
-  depends_on = [module.system_node_group, aws_eks_addon.coredns]
+  depends_on = [module.system_node_group, aws_eks_addon.coredns, aws_ecr_pull_through_cache_rule.ecr_public]
 }
 
 ################################################################################
@@ -70,7 +82,7 @@ resource "kubectl_manifest" "karpenter_node_class" {
     metadata:
       name: default
     spec:
-      role: ${module.karpenter.node_iam_role_name}
+      ${local.private_cluster ? "instanceProfile: ${module.karpenter.instance_profile_name}" : "role: ${module.karpenter.node_iam_role_name}"}
       amiSelectorTerms:
         - alias: al2023@latest # 本番では al2023@vYYYYMMDD のように固定を推奨
       subnetSelectorTerms:

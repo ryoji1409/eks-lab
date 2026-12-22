@@ -14,23 +14,13 @@ locals {
   routable_subnet_azs = local.small_vpc ? { for i, az in local.azs : az => i } : {}
 
   # ノード用ルートテーブルの数（fck-nat / nat-gateway-single は 1、nat-gateway-per-az は AZ 数）
-  private_route_table_count = var.nat_type == "nat-gateway-per-az" ? length(local.azs) : 1
+  private_route_table_count = local.nat_per_az ? length(local.azs) : 1
 
   # 「ノード用ルートテーブル × オンプレミス CIDR」の組み合わせ（for_each のキーは plan 時に決まる値で作る）
   onprem_routes = local.small_vpc && var.enable_private_nat_gateway ? {
     for pair in setproduct(range(local.private_route_table_count), var.onprem_cidrs) :
     "${pair[0]}-${pair[1]}" => { rt_index = pair[0], cidr = pair[1] }
   } : {}
-}
-
-# 小さい VPC モードとカスタムネットワーキングは、どちらもセカンダリ CIDR を使うため同時には使わない
-resource "terraform_data" "network_mode_check" {
-  lifecycle {
-    precondition {
-      condition     = !(local.small_vpc && var.enable_custom_networking)
-      error_message = "nonroutable_cidr（小さい VPC モード）と enable_custom_networking は同時に指定できません。小さい VPC モードではノード自体が nonroutable_cidr にあるため、カスタムネットワーキングは不要です。"
-    }
-  }
 }
 
 resource "aws_subnet" "routable" {

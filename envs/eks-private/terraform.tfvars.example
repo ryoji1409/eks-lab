@@ -1,0 +1,47 @@
+region             = "ap-northeast-1"
+cluster_name       = "eks-lab-private"
+kubernetes_version = "1.37"
+
+# 必須: クラスター管理者。tofu を実行する IAM ロール/ユーザーを必ず含める。
+# IAM Identity Center の場合は assumed-role ではなく IAM ロールの ARN（パス部分を除く）を指定:
+#   arn:aws:iam::123456789012:role/AWSReservedSSO_AdministratorAccess_xxxx
+cluster_admin_principal_arns = ["arn:aws:iam::123456789012:role/Admin"]
+
+# API エンドポイント。閉域の完成形はプライベートのみ（false）。
+# 手元から tofu を実行するには SSM ポートフォワードを使う（README の「閉域構成」を参照）:
+#   kube_api_server_override = "https://127.0.0.1:8443"
+# 最初の構築だけ一時的にパブリックを開ける場合:
+#   endpoint_public_access       = true
+#   endpoint_public_access_cidrs = ["203.0.113.10/32"]   # curl -s https://checkip.amazonaws.com
+endpoint_public_access = false
+
+# ノード・Pod・HyperPod は nonroutable_cidr、vpc_cidr には X-ENI と internal ELB だけ
+vpc_cidr         = "10.0.0.0/24"
+nonroutable_cidr = "100.64.0.0/16"
+
+# インターフェイスエンドポイントを置く AZ の数（1 つあたり約 $10/月/AZ）
+interface_endpoint_az_count = 1
+
+# DNS Firewall: まず ALERT で DNS クエリログを確認し、問題なければ BLOCK にする
+dns_firewall_default_action = "ALERT"
+
+# オンプレミスにつなぐ場合（Transit Gateway が必要）
+# enable_private_nat_gateway = true
+# onprem_cidrs               = ["10.0.0.0/8", "172.16.0.0/12"]
+# transit_gateway_id         = "tgw-0123456789abcdef0"
+
+# SageMaker HyperPod（事前に ../../modules/hyperpod/scripts/fetch-helm-chart.sh と Service Quotas の緩和が必要）
+enable_hyperpod = false
+# hyperpod_helm_chart_path = "../../.cache/sagemaker-hyperpod-cli/helm_chart/HyperPodHelmChart"
+# hyperpod_subnet_az_index = 2
+# hyperpod_instance_groups = [
+#   {
+#     name           = "gpu"
+#     instance_type  = "ml.g5.xlarge"
+#     instance_count = 1
+#   },
+# ]
+
+tags = {
+  Owner = "me"
+}

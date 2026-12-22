@@ -20,20 +20,20 @@ output "configure_kubectl" {
 }
 
 output "hyperpod_cluster_name" {
-  value = awscc_sagemaker_cluster.this.cluster_name
+  value = module.hyperpod.cluster_name
 }
 
 output "hyperpod_cluster_arn" {
-  value = awscc_sagemaker_cluster.this.cluster_arn
+  value = module.hyperpod.cluster_arn
 }
 
 output "hyperpod_lifecycle_bucket" {
-  value = aws_s3_bucket.lifecycle.id
+  value = module.hyperpod.lifecycle_bucket
 }
 
-output "flow_log_bucket" {
-  description = "VPC フローログの保存先 S3 バケット"
-  value       = module.platform.flow_log_bucket
+output "log_bucket" {
+  description = "ログ用 S3 バケット（VPC フローログ・DNS クエリログ）"
+  value       = module.platform.log_bucket
 }
 
 output "karpenter_node_iam_role_name" {

@@ -62,7 +62,7 @@ resource "helm_release" "lbc" {
   chart      = "aws-load-balancer-controller"
   version    = var.aws_load_balancer_controller_version
 
-  values = [yamlencode({
+  values = concat([yamlencode({
     clusterName = module.eks.cluster_name
     # IMDS のホップ制限が 1 なので Pod から EC2 メタデータを取れない。リージョンと VPC は明示する
     region = data.aws_region.current.region
@@ -79,11 +79,21 @@ resource "helm_release" "lbc" {
       key      = "CriticalAddonsOnly"
       operator = "Exists"
     }]
-  })]
+    })],
+    # 閉域構成: イメージは ECR の pull through cache から取り、
+    # エンドポイントを用意していない WAF・Shield の API は呼ばない（private_cluster.tf）
+    local.private_cluster ? [yamlencode({
+      image        = { repository = "${local.ecr_public_cache_repo}/eks/aws-load-balancer-controller" }
+      enableShield = false
+      enableWaf    = false
+      enableWafv2  = false
+    })] : [],
+  )
 
   depends_on = [
     module.system_node_group,
     aws_eks_addon.coredns,
+    aws_ecr_pull_through_cache_rule.ecr_public,
     aws_eks_pod_identity_association.lbc,
     aws_iam_role_policy_attachment.lbc,
   ]

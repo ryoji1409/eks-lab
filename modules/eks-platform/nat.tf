@@ -6,7 +6,7 @@
 # ha_mode = true で ASG（台数 1）に入れ、障害時は自動で作り直される（数分の断はあり）。
 ################################################################################
 module "fck_nat" {
-  count = var.nat_type == "fck-nat" ? 1 : 0
+  count = local.use_fck_nat ? 1 : 0
 
   source  = "RaJiska/fck-nat/aws"
   version = "~> 1.6"

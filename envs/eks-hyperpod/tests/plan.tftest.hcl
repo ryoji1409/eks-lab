@@ -79,12 +79,12 @@ run "plan" {
   command = plan
 
   assert {
-    condition     = awscc_sagemaker_cluster.this.instance_groups[0].instance_type == "ml.g5.xlarge"
+    condition     = module.hyperpod.instance_types[0] == "ml.g5.xlarge"
     error_message = "既定のインスタンスグループが ml.g5.xlarge であること"
   }
 
   assert {
-    condition     = awscc_sagemaker_cluster.this.node_recovery == "Automatic"
+    condition     = module.hyperpod.node_recovery == "Automatic"
     error_message = "ノードの自動復旧が有効であること"
   }
 }

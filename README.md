@@ -5,7 +5,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 - **目的**: EKS の構築・運用の練習と、コストパフォーマンスのよい構成の検証
 - **準拠**: [Amazon EKS ベストプラクティスガイド](https://docs.aws.amazon.com/ja_jp/eks/latest/best-practices/)（BPG）。コスト優先で外した点は明記
 
-## 構成は 5 つ
+## 構成は 6 つ
 
 | 環境 | ディレクトリ | 内容 |
 |---|---|---|
@@ -14,8 +14,9 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 | EKS + カスタムネットワーキング | `envs/eks-custom-networking` | Pod の IP を 100.64.0.0/16（セカンダリ CIDR）から割り当てる |
 | EKS + SageMaker HyperPod | `envs/eks-hyperpod` | EKS に HyperPod の ml.* GPU インスタンス群をつなぐ |
 | 小さい VPC | `envs/eks-small-vpc` | オンプレミスからルーティングできる CIDR が /24 しか無い場合。ノード・Pod を 100.64.0.0/16 に置く |
+| 閉域構成 | `envs/eks-private` | インターネットへの経路なし。AWS API は VPC エンドポイント、DNS は許可リスト。ノード・Pod・HyperPod（任意）を 100.64.0.0/16 に置く |
 
-共通部分は `modules/eks-platform` にまとめ、各環境はそれを呼び出すだけです。state も環境ごとに別々です。
+共通部分は `modules/eks-platform`（HyperPod は `modules/hyperpod`）にまとめ、各環境はそれを呼び出すだけです。state も環境ごとに別々です。
 コードの中身は「[コードの読み方（OpenTofu）](#コードの読み方opentofu)」で説明しています。
 
 ```
@@ -23,18 +24,26 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 ├── modules/eks-platform/        # VPC, NAT, EKS, システムノード, Karpenter
 │   ├── vpc.tf  nat.tf  eks.tf  system_nodes.tf  karpenter.tf
 │   ├── custom_networking.tf     # enable_custom_networking = true のときだけ作られる
-│   ├── security.tf              # VPC フローログ, S3 ゲートウェイエンドポイント
+│   ├── security.tf              # ログ用 S3 バケット, VPC フローログ, S3 ゲートウェイエンドポイント
+│   ├── dns_firewall.tf          # Route 53 Resolver DNS Firewall, DNS クエリログ
 │   ├── small_vpc.tf             # nonroutable_cidr を指定したときだけ作られる
+│   ├── private_cluster.tf       # enable_private_cluster = true のときだけ（VPC エンドポイント, ECR pull through cache）
 │   ├── lb_controller.tf         # AWS Load Balancer Controller
 │   ├── iam.tf                   # Pod Identity の信頼ポリシー, VPC CNI のロール
+│   ├── checks.tf                # 変数の組み合わせのチェック
 │   ├── policies/                # 公式の IAM ポリシー（AWS Load Balancer Controller）
 │   └── variables.tf             # 細かい調整項目はここ（既定値はコスト優先）
+├── modules/hyperpod/            # SageMaker HyperPod（eks-hyperpod と eks-private から使う）
+│   ├── main.tf                  # S3, 実行ロール, 依存コンポーネント（Helm）, HyperPod クラスター
+│   ├── lifecycle/               # ライフサイクルスクリプト
+│   └── scripts/                 # Helm チャートの取得
 ├── envs/
 │   ├── eks/                     # EKS のみ
 │   ├── eks-gpu/                 # + gpu.tf
 │   ├── eks-custom-networking/   # main.tf で enable_custom_networking = true
-│   ├── eks-hyperpod/            # + hyperpod.tf, lifecycle/, scripts/
-│   └── eks-small-vpc/           # main.tf で vpc_cidr = /24, nonroutable_cidr = 100.64.0.0/16
+│   ├── eks-hyperpod/            # main.tf で modules/hyperpod を呼ぶ
+│   ├── eks-small-vpc/           # main.tf で vpc_cidr = /24, nonroutable_cidr = 100.64.0.0/16
+│   └── eks-private/             # main.tf で enable_private_cluster = true, + hyperpod.tf（任意）
 │       └── tests/               # 各環境にモックで plan するテスト
 ├── examples/load-balancer/      # NLB（internal / internet-facing）を試すマニフェスト
 └── docs/                        # 構成図
@@ -71,59 +80,47 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 > HyperPod で 100.64 を使うなら、HyperPod のサブネット自体を 100.64 に置く方法が確実です
 > （[ネットワークの考え方](#ネットワークの考え方vpc-cni-と-ip-アドレスの設計)を参照）。
 
-### 完全プライベート（構想のみ）
+### 閉域構成（`envs/eks-private`）
 
-![EKS 完全プライベート](docs/architecture-private.svg)
+![閉域構成](docs/architecture-private.svg)
 
 インターネットへの経路（IGW・NAT）を持たない構成です。
 [EKS のプライベートクラスター](https://docs.aws.amazon.com/eks/latest/userguide/private-clusters.html) として公式にサポートされています。
-`envs` はまだありません。今の構成から変わる点は次のとおりです。
+ノード・Pod は小さい VPC と同じく 100.64.0.0/16 に置きます。詳しくは「[閉域構成の使い方](#閉域構成の使い方envseks-private)」を参照してください。
 
-| 項目 | 今の構成 | 完全プライベート |
-|---|---|---|
-| API エンドポイント | パブリック（IP 制限）+ プライベート | プライベートのみ |
-| kubectl / tofu の実行場所 | 手元の PC | VPC 内（SSM で入る踏み台、Client VPN、VPC 内の CI ランナーなど） |
-| AWS API への通信 | NAT 経由 | VPC エンドポイント（ec2 / ecr.api / ecr.dkr / sts / eks / eks-auth / ssm / ssmmessages / sqs、S3 はゲートウェイ型） |
-| コンテナイメージ | ECR Public・Docker Hub などから直接 | ECR（プライベート）。pull through cache か、事前にコピー |
-| Karpenter | 既定の設定 | `settings.isolatedVPC = true`。IAM API のエンドポイントが無いため、EC2NodeClass は `role` ではなく事前に作った `instanceProfile` を指定 |
-| ELB | インターネット向けも作れる | internal のみ |
-| 費用 | fck-nat 約 $5/月 | インターフェイスエンドポイント 9 種 × 3 AZ で約 $280/月（1 AZ に絞れば約 $90/月） |
+### 閉域構成 + SageMaker HyperPod（`envs/eks-private`、`enable_hyperpod = true`）
 
-外向きの通信を完全に止められるのでセキュリティは高くなりますが、費用と手間が大きく増えます。
-コストパフォーマンスを重視するこのラボでは、既定の構成（fck-nat + S3 ゲートウェイエンドポイント）にしています。
-
-### 完全プライベート + SageMaker HyperPod（構想のみ）
-
-![EKS 完全プライベート + SageMaker HyperPod](docs/architecture-private-hyperpod.svg)
+![閉域構成 + SageMaker HyperPod](docs/architecture-private-hyperpod.svg)
 
 **HyperPod は EKS と同じ VPC に置きます。** HyperPod のインスタンス自体は SageMaker のサービスアカウントで動きますが、
 ENI は `vpc_config` で指定したこの VPC のサブネットに作られ、EKS のノードとして参加します。
 AWS のドキュメントには別 VPC（ピアリングや Transit Gateway）の構成は書かれておらず、EFA の通信は VPC をまたげません。
 
 AWS の参考実装（[awsome-distributed-ai の hyperpod-eks-tf](https://github.com/awslabs/awsome-distributed-ai/tree/main/architectures/sagemaker-hyperpod-eks/terraform-modules/hyperpod-eks-tf)）と同じく、
-この図では HyperPod 専用のサブネットを分けています。
+HyperPod 専用のサブネットを分けています。
 
 | 項目 | 内容 | 理由 |
 |---|---|---|
-| HyperPod 専用サブネット | 同じ VPC にセカンダリ CIDR（10.1.0.0/16）を追加し、1 つの AZ に大きなサブネットを作る | GPU インスタンスは 1 台で多くの IP を使う（P5 は 1 台 81 個）。サブネットの大きさは後から変えられない |
-| AZ | 1 つ | HyperPod は既定でクラスターのインスタンスを 1 つの AZ に置く。EFA は AZ をまたげない |
-| セキュリティグループ | SG 内の全通信を許可（自己参照） | EFA の要件 |
-| 追加の VPC エンドポイント | logs / monitoring / ec2messages | 参考実装の閉域構成で作っているもの |
+| HyperPod 専用サブネット | ノードと同じセカンダリ CIDR の後ろ側 `100.64.192.0/19`（約 8,000 IP）を、1 つの AZ に作る | GPU インスタンスは 1 台で多くの IP を使う（P5 は 1 台 81 個）。サブネットの大きさは後から変えられない |
+| AZ | 1 つ（`hyperpod_subnet_az_index`、既定は 3 番目の AZ） | HyperPod は既定でクラスターのインスタンスを 1 つの AZ に置く。EFA は AZ をまたげない |
+| セキュリティグループ | クラスター SG + ノード SG + EFA 用（SG 内の全通信を許可する自己参照） | EFA の要件 |
+| 追加の VPC エンドポイント | logs / monitoring | 参考実装の閉域構成で作っているもの |
 
-ライフサイクルスクリプトは S3 から取るので、S3 ゲートウェイエンドポイントが必須です。
+ライフサイクルスクリプトは S3 から取るので、HyperPod のサブネットもノードと同じルートテーブル（S3 ゲートウェイエンドポイントの経路あり）に関連付けています。
 
-今の `envs/eks-hyperpod` は、検証用に 1 台だけなので、EKS ノードと同じ Private subnet（/20）を使っています。
+`envs/eks-hyperpod` は、検証用に 1 台だけなので、EKS ノードと同じ Private subnet（/20）を使っています。
 
 - **コントロールプレーン**は AWS 管理アカウントの VPC で動作し、各 AZ の Intra subnet（/28）に作られる
   X-ENI 経由でノードと通信します（ノード → API server、API server → kubelet の `logs` / `exec` / webhook）。
 - **システムノード**（マネージドノードグループ、Graviton・Spot、2 台）には Karpenter controller・CoreDNS・AWS Load Balancer Controller だけを載せます。
 - **アプリ用ノード**は Karpenter が Pod の要求に応じて起動し、不要になれば削除します（Spot 優先、Graviton / x86 の安い方）。
 - **GPU ノード**は GPU を要求する Pod が来たときだけ起動します（0 台から）。taint を付けているので GPU 以外の Pod は載りません。
-- **外向き通信**は既定で fck-nat（OSS の NAT インスタンス）経由です。
+- **外向き通信**は既定で fck-nat（OSS の NAT インスタンス）経由です。閉域構成には外向きの経路がありません。
 - **ELB** は Service（type: LoadBalancer）や Ingress を作成したときに、AWS Load Balancer Controller が作ります。
   internet-facing は Public subnet、internal はプライベート側（小さい VPC ではルーティング可能な /24）に作られます。
 - **S3 宛ての通信**（ECR のイメージ本体を含む）は S3 ゲートウェイエンドポイント経由で、NAT を通りません。
-- **VPC フローログ**は S3 に保存します（7 日で削除）。
+- **VPC フローログ**と **DNS クエリログ**は S3 に保存します（7 日で削除）。
+- **DNS** は VPC の Route 53 Resolver に **DNS Firewall** を付け、DNS トンネリングと DGA を止めます。閉域構成では許可リスト方式にします。
 - **カスタムネットワーキング**では、ノードは Private subnet（10.0.x.x）、Pod は Pod subnet（100.64.x.x）から IP を受け取ります。
   ノードと同じ AZ の ENIConfig を見て、Pod 用 ENI をその AZ の Pod subnet に作ります。
 - **HyperPod** のインスタンスは SageMaker のサービスアカウントで動き、ENI だけがこの VPC の Private subnet に入って
@@ -174,8 +171,11 @@ sequenceDiagram
 | システムノード ×2（t4g.medium Spot） | 約 $0.03〜0.04 | Spot 価格は変動 |
 | fck-nat（t4g.nano + パブリック IPv4） | 約 $0.01 | NAT Gateway なら約 $0.067 + 転送料 |
 | EBS・KMS・CloudWatch Logs | 約 $0.01 | |
-| VPC フローログ（S3）・S3 ゲートウェイエンドポイント | ほぼ $0 | フローログは量に比例（検証の通信量ならごくわずか）。エンドポイントは無料 |
+| VPC フローログ・DNS クエリログ（S3）・S3 ゲートウェイエンドポイント | ほぼ $0 | ログは量に比例（検証の通信量ならごくわずか）。エンドポイントは無料 |
+| DNS Firewall | ほぼ $0 | 問い合わせ数に応じた従量。検証の量ならごくわずか |
 | **合計（EKS のみ、アイドル時）** | **約 $0.15（約 $110/月）** | Karpenter ノードを起動すればその分追加 |
+
+閉域構成（`envs/eks-private`）は fck-nat の代わりに、インターフェイスエンドポイント 11 個 × 1 AZ（約 $0.15/時、約 $110/月）が加わります。3 AZ に置くとその 3 倍です。
 
 GPU は起動している間だけ課金されます。Spot 価格は次のコマンドで確認できます。
 
@@ -205,10 +205,12 @@ aws ec2 describe-spot-price-history --region ap-northeast-1 \
 | 認証・権限 | アクセスエントリのみ（作成者に自動で管理者権限を付けない）。Pod の権限は Pod Identity（VPC CNI を含む。下の「IAM」を参照） |
 | 暗号化・監査 | Secrets を KMS で暗号化。監査ログを CloudWatch Logs に出力 |
 | **NetworkPolicy** | VPC CNI の NetworkPolicy 機能を有効化（`enable_network_policy`） |
-| **VPC フローログ** | VPC 内の通信を S3 に記録。7 日で削除（`enable_flow_logs`, `flow_log_retention_days`） |
+| **VPC フローログ** | VPC 内の通信を S3 に記録。7 日で削除（`enable_flow_logs`, `log_retention_days`） |
+| **DNS Firewall** | VPC の DNS への問い合わせのうち、DNS トンネリングと DGA（マルウェアが自動生成するドメイン）の疑いがあるものを止める（`enable_dns_firewall`）。閉域構成では許可リスト方式 |
+| **DNS クエリログ** | どの IP がどのドメインを問い合わせたか、DNS Firewall の判定を S3 に記録（`enable_dns_query_logs`） |
 | **S3 ゲートウェイエンドポイント** | S3 宛て（ECR のイメージ本体を含む）の通信を NAT を通さず AWS 内で済ませる（`enable_s3_gateway_endpoint`） |
 
-下の 3 つは `modules/eks-platform/variables.tf` の変数でオン・オフできます（既定はすべてオン）。
+太字のものは `modules/eks-platform/variables.tf` の変数でオン・オフできます（既定はすべてオン）。
 
 ### IAM
 
@@ -271,13 +273,43 @@ kubectl -n np-test run client --rm -it --image=busybox --restart=Never -- wget -
 kubectl delete namespace np-test
 ```
 
-### フローログを見る
+### フローログ・DNS クエリログを見る
 
-10 分ほどまとめてから S3 に書かれます。
+どちらも同じ S3 バケットに、数分〜10 分ほどまとめて書かれます。
 
 ```sh
-aws s3 ls "s3://$(tofu output -raw flow_log_bucket)/AWSLogs/" --recursive | tail
+B=$(tofu output -raw log_bucket)
+aws s3 ls "s3://$B/AWSLogs/" --recursive | grep vpcflowlogs | tail     # フローログ
+aws s3 ls "s3://$B/AWSLogs/" --recursive | grep vpcdnsquerylogs | tail # DNS クエリログ
 ```
+
+### DNS Firewall
+
+VPC の DNS（Route 53 Resolver、VPC の CIDR の +2 番目のアドレス）は、**インターネットへの経路が無い VPC でも**
+外部のドメインを名前解決します。そのため、問い合わせるドメイン名にデータを埋め込む **DNS トンネリング**で、
+閉域の VPC からでもデータを持ち出せてしまいます。
+
+```
+Pod → CoreDNS → Route 53 Resolver（VPC 内）→ インターネットの DNS サーバー
+                     ↑ DNS Firewall はここで判定する     ↑ 経路が無くてもここは通る
+```
+
+`*.cluster.local`（Service の名前）は CoreDNS がクラスター内で答えるので、DNS Firewall には届きません。
+
+ルールは `dns_firewall.tf` にあり、番号の小さいものから評価します。
+
+| 優先度 | ルール | 既定の構成 | 閉域構成 |
+|---|---|---|---|
+| 100 | DNS トンネリングの疑い（DNS Firewall Advanced） | BLOCK | BLOCK |
+| 110 | DGA の疑い（DNS Firewall Advanced） | BLOCK | BLOCK |
+| 200 | 許可リスト（`amazonaws.com`、`api.aws`、`*.compute.internal` など） | なし | ALLOW |
+| 300 | それ以外すべて | なし | `dns_firewall_default_action`（既定 ALERT → 確認して BLOCK） |
+
+- 許可リストを作るときは、いきなり BLOCK にせず ALERT（記録だけ）で動かします。DNS クエリログで必要なドメインを洗い出してから BLOCK に切り替えます。
+- 検知の確度は `dns_firewall_confidence_threshold`（既定 HIGH = 誤検知が少ない）で変えられます。
+- DNS Firewall が応答できないときは、問い合わせを通します（`dns_firewall_fail_open = true`。可用性を優先）。
+- **DNS Firewall が見るのは名前解決だけ**です。IP アドレスを直接指定した通信や、Pod が自前で行う DNS over HTTPS は止められません。
+  経路の制御（閉域構成、Network Firewall、NetworkPolicy の Egress）と組み合わせて初めて意味があります。
 
 ### 割り切っているところ
 
@@ -285,12 +317,13 @@ aws s3 ls "s3://$(tofu output -raw flow_log_bucket)/AWSLogs/" --recursive | tail
 
 | 項目 | 今の状態 | 本番での対策 |
 |---|---|---|
-| 外向きの通信 | ノードも fck-nat も、インターネットへは宛先を問わず出られる | AWS Network Firewall や、プロキシ（Squid など）で宛先を許可リスト化。NetworkPolicy の Egress ルールで Pod 単位に絞る |
-| API エンドポイント | IP で絞っているがインターネットから見える | プライベートのみにして、VPN（Client VPN・WireGuard など）や SSM の踏み台から操作する。自宅の IP が変わったら `endpoint_public_access_cidrs` を直すこと |
+| 外向きの通信 | ノードも fck-nat も、インターネットへは宛先を問わず出られる（DNS Firewall は脅威の検知だけ） | 閉域構成（`envs/eks-private`）にするか、AWS Network Firewall・プロキシ（Squid など）で宛先を許可リスト化。NetworkPolicy の Egress ルールで Pod 単位に絞る |
+| API エンドポイント | IP で絞っているがインターネットから見える | プライベートのみにして、VPN（Client VPN・WireGuard など）や SSM のポートフォワードから操作する（`envs/eks-private` はこの形）。自宅の IP が変わったら `endpoint_public_access_cidrs` を直すこと |
 | 実行時の脅威検知 | なし | OSS の Falco（または GuardDuty の EKS Runtime Monitoring） |
 | NAT の冗長性 | fck-nat 1 台（1 AZ）。障害時は ASG が作り直すまで数分間外に出られない | `nat_type = "nat-gateway-per-az"` |
-| VPC インターフェイスエンドポイント（ECR・STS など） | なし（NAT 経由） | 1 つあたり約 $10/月/AZ かかるため検証では省略。完全プライベートにするなら必要 |
-| ログの保管 | フローログ 7 日、コントロールプレーンログ 7 日、監査ログは audit / authenticator のみ | 保管期間の延長、別アカウントへの集約 |
+| VPC インターフェイスエンドポイント（ECR・STS など） | なし（NAT 経由）。`envs/eks-private` だけ 1 AZ に置く | 1 つあたり約 $10/月/AZ。本番では各 AZ に置く（`interface_endpoint_az_count = 3`） |
+| エンドポイントポリシー | 既定（すべて許可） | 自分のアカウント・組織のリソースだけに絞る（データペリメーター。`aws:ResourceAccount` など） |
+| ログの保管 | フローログ・DNS クエリログ 7 日、コントロールプレーンログ 7 日、監査ログは audit / authenticator のみ | 保管期間の延長、別アカウントへの集約 |
 | HyperPod 実行ロール | AWS 管理ポリシー中心の簡略版 | 最小権限化（HyperPod の「注意」を参照） |
 | クラスターの権限の種類 | 管理者（`AmazonEKSClusterAdminPolicy`）のみ | 閲覧者・namespace 単位の開発者などのアクセスエントリを分ける。登録するのは SSO のロール |
 
@@ -349,10 +382,10 @@ ELB は AWS の基盤なので、コントローラーも AWS 公式のものを
 
 コントローラーはサブネットのタグで作る先を決めます（OpenTofu 側でタグを付けています）。
 
-| scheme | タグ | 通常の構成 | 小さい VPC（`eks-small-vpc`） |
-|---|---|---|---|
-| internet-facing | `kubernetes.io/role/elb` | Public subnet | Public subnet（100.64.192.0/24 など） |
-| internal | `kubernetes.io/role/internal-elb` | Private subnet（ノードと同じ） | Routable subnet（10.0.0.0/26 など）。**オンプレミスから届く** |
+| scheme | タグ | 通常の構成 | 小さい VPC（`eks-small-vpc`） | 閉域構成（`eks-private`） |
+|---|---|---|---|---|
+| internet-facing | `kubernetes.io/role/elb` | Public subnet | Public subnet（100.64.192.0/24 など） | 作れない（パブリックサブネットなし） |
+| internal | `kubernetes.io/role/internal-elb` | Private subnet（ノードと同じ） | Routable subnet（10.0.0.0/26 など）。**オンプレミスから届く** | Routable subnet（小さい VPC と同じ） |
 
 ### 試す
 
@@ -428,7 +461,7 @@ Cloudflare Tunnel のような外向きトンネルのサービスもありま�
 ### おすすめ
 
 - **検証中**: kubectl は①（IP 制限）、UI は `kubectl port-forward`。追加の費用はかからない
-- **API を完全にプライベートにするなら**: kubectl の②（SSM ポートフォワード）。受け付けるポートを開けず、AWS の基盤の機能だけで済む
+- **API を完全にプライベートにするなら**: kubectl の②（SSM ポートフォワード）。受け付けるポートを開けず、AWS の基盤の機能だけで済む（`envs/eks-private` はこの形）
 - **チームで常用するなら**: WireGuard などの VPN（OSS）か、ALB + SSO
 
 「オンプレミスとの接続」は禁止でも、「手元の PC からインターネット経由で、IP を絞った公開エンドポイントにアクセスする」のは認められていることが多いです。
@@ -863,7 +896,7 @@ HyperPod（EKS オーケストレーション）は、既存の EKS クラスタ
 
 ```mermaid
 flowchart TB
-    subgraph tofu["OpenTofu（hyperpod.tf）"]
+    subgraph tofu["OpenTofu（modules/hyperpod）"]
         S3["1. S3<br/>ライフサイクルスクリプト<br/>lifecycle/on_create.sh"]
         IAM["2. IAM 実行ロール<br/>sagemaker.amazonaws.com"]
         H["3. Helm: hyperpod-dependencies<br/>ヘルスモニタリング / 自動再開<br/>NVIDIA device plugin / Training Operator"]
@@ -887,7 +920,7 @@ flowchart TB
 
 ```sh
 cd envs/eks-hyperpod
-./scripts/fetch-helm-chart.sh      # .cache/sagemaker-hyperpod-cli に固定リビジョンで clone
+../../modules/hyperpod/scripts/fetch-helm-chart.sh   # .cache/sagemaker-hyperpod-cli に固定リビジョンで clone
 cp terraform.tfvars.example terraform.tfvars
 tofu init && tofu apply             # HyperPod ノードの起動までさらに 10〜20 分
 ```
@@ -916,6 +949,8 @@ aws sagemaker list-cluster-nodes --cluster-name "$(tofu output -raw hyperpod_clu
 - 実行ロールの権限は AWS 管理ポリシー中心の簡略版です。最小権限化は
   [awsome-distributed-ai の Terraform モジュール](https://github.com/awslabs/awsome-distributed-ai/tree/main/architectures/sagemaker-hyperpod-eks/terraform-modules) を参照
 - HyperPod の依存コンポーネントに amd64 のみのイメージがある場合に備え、この環境では Karpenter の汎用ノードを x86 に限定しています
+- HyperPod の部分は `modules/hyperpod` にあり、閉域構成（`envs/eks-private`）からも使っています。
+  以前の `envs/eks-hyperpod/hyperpod.tf` で作った state は、`main.tf` の `moved` ブロックでそのまま引き継がれます
 
 ## 小さい VPC（`envs/eks-small-vpc`）
 
@@ -976,12 +1011,115 @@ tofu output routable_subnets       # オンプレミス向け ELB を置くサ�
 - プライベート NAT Gateway は検証用に 1 台（AZ a）です。本番では AZ ごとに置いてください
 - 100.64.0.0/10 をオンプレミスで既に使っている場合は、198.19.0.0/16 など別の非ルーティング用の範囲を選びます
 
+## 閉域構成の使い方（`envs/eks-private`）
+
+インターネットへの経路（IGW・NAT・パブリックサブネット）を作らない構成です。モジュールの `enable_private_cluster = true` で切り替わります。
+アドレスの使い方は小さい VPC と同じで、**ノード・Pod・HyperPod・VPC エンドポイントはすべてセカンダリ CIDR（100.64.0.0/16）**に置きます。
+
+| サブネット | CIDR | 置くもの |
+|---|---|---|
+| Intra（AZ ごと） | 10.0.0.192/28 〜 | コントロールプレーンの X-ENI |
+| Routable（AZ ごと） | 10.0.0.0/26 〜 | internal ELB、プライベート NAT Gateway（オンプレミス向け・任意） |
+| Node（AZ ごと） | 100.64.0.0/18 〜 | システムノード・Karpenter ノード・Pod・インターフェイスエンドポイントの ENI |
+| HyperPod（1 AZ、任意） | 100.64.192.0/19 | HyperPod ノードの ENI |
+
+### 通常の構成との違い
+
+| 項目 | 通常の構成 | 閉域構成 |
+|---|---|---|
+| インターネットへの経路 | fck-nat / NAT Gateway | なし |
+| API エンドポイント | パブリック（IP 制限）+ プライベート | プライベートのみ（`endpoint_public_access = false`） |
+| AWS API への通信 | NAT 経由 | インターフェイスエンドポイント 11 個（ec2 / ecr.api / ecr.dkr / sts / eks / eks-auth / ssm / ssmmessages / ec2messages / sqs / elasticloadbalancing）。S3 はゲートウェイ型 |
+| Karpenter・LB Controller のイメージ | ECR Public から直接 | **ECR pull through cache**（`<アカウント>.dkr.ecr.<リージョン>.amazonaws.com/ecr-public/...`）。上流からの取り込みは AWS 側が行う |
+| EKS アドオンのイメージ | AWS の ECR | 同じ（ecr のエンドポイント経由） |
+| Karpenter | 既定 | `settings.isolatedVPC = true`（料金 API・IAM API を呼ばない）。EC2NodeClass は `role` ではなく、事前に作ったインスタンスプロファイル（`instanceProfile`） |
+| LB Controller | 既定 | WAF・Shield の API を呼ばない（エンドポイントを用意していないため）。internal の ELB だけ作れる |
+| DNS Firewall | 脅威（DNS トンネリング・DGA）だけ BLOCK | 加えて許可リスト方式（既定は ALERT。確認して BLOCK） |
+| 費用（エンドポイント） | なし | 11 個 × 1 AZ で約 $110/月（`interface_endpoint_az_count = 3` なら約 $330/月） |
+
+### 構築の手順
+
+API エンドポイントがプライベートだけなので、手元の PC から Helm / kubectl プロバイダは直接つながりません。
+**SSM のポートフォワード**で、手元の `127.0.0.1:8443` を API エンドポイントにつないで実行します。
+ポートフォワードの中継にはシステムノード（SSM エージェントが動いている）を使うので、最初にノードまでを作ります。
+
+```sh
+cd envs/eks-private
+cp terraform.tfvars.example terraform.tfvars
+tofu init
+
+# 1. VPC・エンドポイント・EKS・システムノードまでを作る（Helm / kubectl を使う部分はまだ作らない）
+tofu apply -target=module.platform.module.system_node_group
+
+# 2. システムノードを 1 台選び、別のターミナルでポートフォワードを張る
+ID=$(aws ec2 describe-instances --region ap-northeast-1 \
+  --filters "Name=tag:eks:cluster-name,Values=$(tofu output -raw cluster_name)" "Name=instance-state-name,Values=running" \
+  --query 'Reservations[0].Instances[0].InstanceId' --output text)
+$(tofu output -raw api_port_forward_command | sed "s/<instance-id>/$ID/")
+
+# 3. ポートフォワード経由で残り（CoreDNS・Karpenter・LB Controller・DNS Firewall の確認など）を作る
+tofu apply -var kube_api_server_override=https://127.0.0.1:8443
+```
+
+`kube_api_server_override` を指定すると、Helm / kubectl プロバイダは `127.0.0.1:8443` に接続し、
+証明書の検証にはクラスターのエンドポイントのホスト名を使います（`tls_server_name`）。
+以降の `tofu plan` / `apply` も、ポートフォワードを張ったうえで同じ `-var` を付けて実行します。
+
+kubectl も同じ方法で使います。
+
+```sh
+aws eks update-kubeconfig --region ap-northeast-1 --name "$(tofu output -raw cluster_name)"
+kubectl config set-cluster "$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')" \
+  --server=https://127.0.0.1:8443 --tls-server-name="$(tofu output -raw cluster_endpoint | sed 's#https://##')"
+kubectl get nodes
+```
+
+手順を簡単にしたい場合は、最初の構築だけ `endpoint_public_access = true` と `endpoint_public_access_cidrs`（自分の IP）を指定し、
+終わったら `false` に戻して apply する方法もあります。
+
+### DNS Firewall を BLOCK にする
+
+既定は `dns_firewall_default_action = "ALERT"` で、許可リストに無いドメインは通したうえで DNS クエリログに記録します。
+しばらく動かしてログを確認し、必要なドメインを `dns_firewall_allowed_domains` に足してから `"BLOCK"` にします。
+
+```sh
+B=$(tofu output -raw log_bucket)
+aws s3 cp "s3://$B/AWSLogs/" /tmp/dnslogs --recursive --exclude "*" --include "*vpcdnsquerylogs*"
+# ALERT になった問い合わせのドメインを数える
+find /tmp/dnslogs -name '*.gz' -exec gzcat {} + | grep '"firewall_rule_action":"ALERT"' \
+  | grep -o '"query_name":"[^"]*"' | sort | uniq -c | sort -rn | head
+```
+
+### 自分のアプリのイメージ
+
+- ECR Public にあるイメージは、`<アカウント>.dkr.ecr.ap-northeast-1.amazonaws.com/ecr-public/<元のパス>` に書き換えれば取れます
+  （例: `public.ecr.aws/nginx/nginx:stable` → `.../ecr-public/nginx/nginx:stable`）。最初の pull でリポジトリが自動で作られます。
+- Docker Hub などは pull through cache に認証情報（Secrets Manager）が必要です。この環境では作っていないので、
+  使う場合はルールを足すか、イメージを ECR に push してください。
+- Helm チャートは tofu を実行する手元の PC が取得するので、取得元はインターネットでかまいません（クラスターに届くのはマニフェストだけです）。
+
+### HyperPod（`enable_hyperpod = true`）
+
+`envs/eks-hyperpod` と同じく、Helm チャートの取得と Service Quotas の緩和が必要です（[SageMaker HyperPod](#sagemaker-hyperpodenvseks-hyperpod) を参照）。
+HyperPod 専用のサブネットとセキュリティグループは `hyperpod.tf` で作ります（[アーキテクチャ](#閉域構成--sagemaker-hyperpodenvseks-privateenable_hyperpod--true)を参照）。
+
+### 注意（未検証の点）
+
+この環境は実際の AWS では apply していません（モックの plan のみ確認）。特に次の点は未検証です。
+
+- **HyperPod の依存コンポーネント（Helm）のイメージ**：リージョンの values で AWS の ECR を指すものは取れますが、
+  Docker Hub や nvcr.io を指すもの（Training Operator・MPI Operator・NVIDIA device plugin など）は閉域では取れない可能性があります。
+  その場合はイメージを ECR にコピーし、チャートの values で書き換えてください。
+- HyperPod ノードに必要なエンドポイント（AWS のドキュメントに一覧が無いため、参考実装に合わせて logs / monitoring を追加）
+- LB Controller が TLS 証明書（ACM）を使う場合は `acm` のエンドポイントも必要です
+- DNS Firewall の許可リスト：既定の一覧で足りるかは、ALERT のログで確認してください
+
 ## コードの読み方（OpenTofu）
 
-ディレクトリ構成は「[構成は 5 つ](#構成は-5-つ)」を参照してください。
+ディレクトリ構成は「[構成は 6 つ](#構成は-6-つ)」を参照してください。
 共通部分はモジュールに 1 回だけ書き、環境ごとの違いは次のどちらかで表しています。
-- **変数を変える**：`eks-custom-networking`、`eks-small-vpc`
-- **環境側にファイルを足す**：`eks-gpu` の `gpu.tf`、`eks-hyperpod` の `hyperpod.tf`
+- **変数を変える**：`eks-custom-networking`、`eks-small-vpc`、`eks-private`
+- **環境側にファイルやモジュールを足す**：`eks-gpu` の `gpu.tf`、`eks-hyperpod` と `eks-private` の `module "hyperpod"`
 
 ### 環境（`envs/xxx`）のファイル
 
@@ -1028,8 +1166,11 @@ tofu output routable_subnets       # オンプレミス向け ELB を置くサ�
 | `system_nodes.tf` | Karpenter を動かすための Graviton のマネージドノードグループと、CoreDNS |
 | `karpenter.tf` | ① `module "karpenter"`：AWS 側のロール・SQS・EventBridge ② `helm_release`：コントローラー本体 ③ `kubectl_manifest`：EC2NodeClass と NodePool |
 | `lb_controller.tf` | 公式の IAM ポリシー → ロール → Pod Identity の関連付けを作り、Helm で入れる |
+| `dns_firewall.tf` | DNS Firewall のルールグループ・ルール・VPC への関連付けと、DNS クエリログ |
+| `private_cluster.tf` | 閉域構成のときだけ: インターフェイスエンドポイントとその SG、ECR pull through cache とノード用の権限 |
+| `checks.tf` | 変数の組み合わせのチェック（`precondition`） |
 | `variables.tf` | すべての変数と既定値。オン・オフできる機能の一覧にもなっている |
-| `outputs.tf` | 環境側（`providers.tf`・`gpu.tf`・`hyperpod.tf`）に渡す値 |
+| `outputs.tf` | 環境側（`providers.tf`・`gpu.tf`・`hyperpod.tf` など）に渡す値 |
 
 **順番を意識している理由**
 
@@ -1043,9 +1184,14 @@ tofu output routable_subnets       # オンプレミス向け ELB を置くサ�
   - GPU 用の EC2NodeClass と NodePool、NVIDIA device plugin を追加します。
   - モジュールの出力（`module.platform.karpenter_node_iam_role_name` など）を受け取って使います。
   - GPU は高いので、0 台から始め、空になったノードだけを消します（`WhenEmpty`）。
-- `envs/eks-hyperpod/hyperpod.tf`
+- `modules/hyperpod`（`envs/eks-hyperpod` と `envs/eks-private` から呼ぶ）
   - S3（ライフサイクルスクリプト）→ 実行ロール → 依存コンポーネント（Helm）→ HyperPod クラスター の順で作ります。
   - HyperPod には通常の AWS プロバイダのリソースがないため、Cloud Control API の `awscc` プロバイダを使います。
+  - サブネットとセキュリティグループは呼び出す側で渡します（`eks-hyperpod` はノードと同じサブネット、`eks-private` は専用サブネット）。
+- `envs/eks-private/hyperpod.tf`
+  - HyperPod 専用サブネット（100.64.192.0/19）と EFA 用のセキュリティグループを作り、`module "hyperpod"` を `count` で条件付きにしています。
+- `envs/eks-private/providers.tf`
+  - `kube_api_server_override` を指定すると、Helm / kubectl プロバイダの接続先を SSM ポートフォワードの `127.0.0.1:8443` に変えます。
 
 ### よく使っている書き方
 
@@ -1056,7 +1202,9 @@ tofu output routable_subnets       # オンプレミス向け ELB を置くサ�
 | `merge(条件 ? {...} : null, ...)` | オンの設定だけを足し合わせる（`merge` は `null` を無視する） | `eks.tf` の VPC CNI の設定 |
 | `cidrsubnet(親, 足すビット数, 番号)` | CIDR を手書きせず計算する。例: `/16` に 4 ビット足して `/20` の i 番目 | `vpc.tf` |
 | `setproduct()` | 「ルートテーブル × 宛先 CIDR」の全組み合わせを作る | `small_vpc.tf` |
-| `precondition` | 一緒に使えない変数の組み合わせを、plan の時点でエラーにする | `small_vpc.tf` |
+| `precondition` | 一緒に使えない変数の組み合わせを、plan の時点でエラーにする | `checks.tf` |
+| `moved` | リソースの場所（アドレス）を変えても、作り直さずに state を引き継ぐ | `security.tf`、`envs/eks-hyperpod/main.tf` |
+| `nullable = false` | 呼び出し側が `null` を渡したら既定値を使う | `variables.tf` の `dns_firewall_allowed_domains` |
 | `depends_on` | 参照だけでは表せない順番を指定する | ノード → CoreDNS → Karpenter |
 | モジュールの出力を参照する | 参照することで順番を作る | Pod サブネットが `module.vpc.vpc_secondary_cidr_blocks` を参照し、セカンダリ CIDR の追加を待つ |
 | `yamlencode()` / ヒアドキュメント | Helm の values や Kubernetes のマニフェストを書く | `lb_controller.tf` / `karpenter.tf` |
@@ -1067,8 +1215,8 @@ tofu output routable_subnets       # オンプレミス向け ELB を置くサ�
 1. `envs/eks/main.tf` と `providers.tf`：入口
 2. `modules/eks-platform/variables.tf`：何を変えられるか
 3. `vpc.tf` → `eks.tf` → `system_nodes.tf` → `karpenter.tf`：基本の流れ
-4. `lb_controller.tf`、`iam.tf`、`security.tf`：付け足した機能
-5. `custom_networking.tf`、`small_vpc.tf`：応用
+4. `lb_controller.tf`、`iam.tf`、`security.tf`、`dns_firewall.tf`：付け足した機能
+5. `custom_networking.tf`、`small_vpc.tf`、`private_cluster.tf`：応用
 
 ## テスト（モックで plan）
 
@@ -1094,6 +1242,15 @@ kubectl get nodeclaims                # 空になるまで待つ
 tofu destroy
 ```
 
+閉域構成（`envs/eks-private`）では、kubectl・tofu ともに SSM ポートフォワードを張ったうえで実行し、
+`tofu destroy -var kube_api_server_override=https://127.0.0.1:8443` とします。
+ECR pull through cache が自動で作ったリポジトリ（`ecr-public/...`）は OpenTofu の管理外なので、残ったら消してください。
+
+```sh
+aws ecr describe-repositories --query "repositories[?starts_with(repositoryName, 'ecr-public/')].repositoryName" --output text \
+  | tr '\t' '\n' | xargs -I{} aws ecr delete-repository --repository-name {} --force
+```
+
 ## バージョンアップ
 
 `kubernetes_version` を 1 つずつ上げます。Karpenter は
@@ -1104,7 +1261,9 @@ AWS Load Balancer Controller は、IAM ポリシー（`policies/`）もあわせ
 
 構成図は [AWS Architecture Icons](https://aws.amazon.com/jp/architecture/icons/) を使って生成しています。
 アイコンパッケージを展開して実行すると、`docs/architecture-*.svg`（EKS のみ・GPU・カスタムネットワーキング・
-HyperPod・HyperPod + カスタムネットワーキング・完全プライベート・完全プライベート + HyperPod・小さい VPC の 8 枚）を出力します。
+HyperPod・HyperPod + カスタムネットワーキング・閉域構成・閉域構成 + HyperPod・小さい VPC の 8 枚）を出力します。
+アイコンは SVG の中に `<symbol>` として埋め込むので、GitHub の raw ファイル（`raw.githubusercontent.com`）として開いても表示されます
+（`data:` URI の画像は、raw ファイルの配信に付く CSP で表示されません）。
 
 ```sh
 python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxxx

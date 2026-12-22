@@ -66,7 +66,7 @@ variable "hyperpod_node_recovery" {
 }
 
 variable "hyperpod_helm_chart_path" {
-  description = "HyperPod 依存コンポーネントの Helm チャート（aws/sagemaker-hyperpod-cli の helm_chart/HyperPodHelmChart）のローカルパス"
+  description = "HyperPod 依存コンポーネントの Helm チャート（aws/sagemaker-hyperpod-cli の helm_chart/HyperPodHelmChart）のローカルパス。modules/hyperpod/scripts/fetch-helm-chart.sh で取得する"
   type        = string
   default     = "../../.cache/sagemaker-hyperpod-cli/helm_chart/HyperPodHelmChart"
 }

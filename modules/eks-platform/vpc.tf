@@ -8,7 +8,11 @@ data "aws_availability_zones" "available" {
 locals {
   azs = slice(data.aws_availability_zones.available.names, 0, 3)
 
-  use_nat_gateway = var.nat_type != "fck-nat"
+  # 閉域構成（private_cluster.tf）ではインターネットへの経路を作らない
+  private_cluster = var.enable_private_cluster
+  use_nat_gateway = !local.private_cluster && var.nat_type != "fck-nat"
+  use_fck_nat     = !local.private_cluster && var.nat_type == "fck-nat"
+  nat_per_az      = !local.private_cluster && var.nat_type == "nat-gateway-per-az"
 
   # 小さい VPC モード（small_vpc.tf）かどうか
   small_vpc = var.nonroutable_cidr != null
@@ -22,7 +26,7 @@ locals {
     ] : [
     for i, _ in local.azs : cidrsubnet(var.vpc_cidr, 4, i) # /20 ノード・Pod 用
   ]
-  public_subnet_cidrs = local.small_vpc ? [
+  public_subnet_cidrs = local.private_cluster ? [] : local.small_vpc ? [
     for i, _ in local.azs : cidrsubnet(var.nonroutable_cidr, 8, i + 192) # 100.64.192.0/24 ~
     ] : [
     for i, _ in local.azs : cidrsubnet(var.vpc_cidr, 8, i + 48) # /24 ロードバランサー・NAT 用
@@ -57,10 +61,12 @@ module "vpc" {
   secondary_cidr_blocks = local.secondary_cidr_blocks
 
   # NAT Gateway を使う場合のみ作成。fck-nat の場合はプライベート用ルートテーブルを 1 つにまとめ、
-  # そこへ fck-nat 向けのデフォルトルートを追加する（nat.tf）
+  # そこへ fck-nat 向けのデフォルトルートを追加する（nat.tf）。
+  # 閉域構成ではパブリックサブネット・IGW・NAT を作らない（ルートテーブルは 1 つ）
   enable_nat_gateway     = local.use_nat_gateway
-  single_nat_gateway     = var.nat_type != "nat-gateway-per-az"
-  one_nat_gateway_per_az = var.nat_type == "nat-gateway-per-az"
+  single_nat_gateway     = !local.nat_per_az
+  one_nat_gateway_per_az = local.nat_per_az
+  create_igw             = !local.private_cluster
 
   enable_dns_hostnames = true
   enable_dns_support   = true

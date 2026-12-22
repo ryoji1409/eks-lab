@@ -23,9 +23,9 @@ output "gpu_node_pool" {
   value = "gpu"
 }
 
-output "flow_log_bucket" {
-  description = "VPC フローログの保存先 S3 バケット"
-  value       = module.platform.flow_log_bucket
+output "log_bucket" {
+  description = "ログ用 S3 バケット（VPC フローログ・DNS クエリログ）"
+  value       = module.platform.log_bucket
 }
 
 output "karpenter_node_iam_role_name" {
