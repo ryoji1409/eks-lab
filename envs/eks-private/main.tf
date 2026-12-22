@@ -24,6 +24,9 @@ module "platform" {
   nonroutable_cidr            = var.nonroutable_cidr
   enable_private_cluster      = true
   interface_endpoint_az_count = var.interface_endpoint_az_count
+
+  # Docker Hub のイメージも ECR pull through cache 経由で取る（任意）
+  docker_hub_credentials_secret_arn = var.docker_hub_credentials_secret_arn
   # HyperPod のノードが使う（AWS の参考実装の閉域構成と同じ）
   extra_interface_endpoint_services = var.enable_hyperpod ? ["logs", "monitoring"] : []
 

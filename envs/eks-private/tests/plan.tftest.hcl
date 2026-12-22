@@ -119,3 +119,25 @@ run "plan_public_endpoint" {
     dns_firewall_default_action  = "BLOCK"
   }
 }
+
+# Docker Hub の pull through cache
+run "plan_docker_hub" {
+  command = plan
+  variables {
+    docker_hub_credentials_secret_arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:ecr-pullthroughcache/docker-hub-AbCdEf"
+  }
+
+  assert {
+    condition     = output.docker_hub_cache_repository_prefix == "123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/docker-hub"
+    error_message = "Docker Hub 用のリポジトリの接頭辞が出力されること"
+  }
+}
+
+# シークレット名が ecr-pullthroughcache/ で始まらなければエラー
+run "docker_hub_secret_name" {
+  command = plan
+  variables {
+    docker_hub_credentials_secret_arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:docker-hub-AbCdEf"
+  }
+  expect_failures = [var.docker_hub_credentials_secret_arn]
+}

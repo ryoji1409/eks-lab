@@ -326,6 +326,20 @@ variable "extra_interface_endpoint_services" {
   default     = []
 }
 
+variable "docker_hub_credentials_secret_arn" {
+  description = <<-EOT
+    閉域構成で Docker Hub のイメージを ECR pull through cache 経由で取るための、Docker Hub の認証情報（Secrets Manager）の ARN。
+    シークレット名は ecr-pullthroughcache/ で始め、値は {"username": "...", "accessToken": "..."}。null なら Docker Hub 用のルールを作らない
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.docker_hub_credentials_secret_arn == null || can(regex(":secret:ecr-pullthroughcache/", coalesce(var.docker_hub_credentials_secret_arn, "x")))
+    error_message = "Secrets Manager のシークレット名は ecr-pullthroughcache/ で始める必要があります（ECR の要件）。"
+  }
+}
+
 variable "interface_endpoint_az_count" {
   description = "インターフェイスエンドポイントを置く AZ の数（1〜3）。1 つあたり約 $10/月/AZ。1 にすると他の AZ のノードは AZ をまたいで使う"
   type        = number

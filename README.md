@@ -1161,9 +1161,70 @@ find /tmp/dnslogs -name '*.gz' -exec gzcat {} + | grep '"firewall_rule_action":"
 
 - ECR Public にあるイメージは、`<アカウント>.dkr.ecr.ap-northeast-1.amazonaws.com/ecr-public/<元のパス>` に書き換えれば取れます
   （例: `public.ecr.aws/nginx/nginx:stable` → `.../ecr-public/nginx/nginx:stable`）。最初の pull でリポジトリが自動で作られます。
-- Docker Hub などは pull through cache に認証情報（Secrets Manager）が必要です。この環境では作っていないので、
-  使う場合はルールを足すか、イメージを ECR に push してください。
+- Docker Hub のイメージは、次の「Docker Hub のイメージを使う」の設定をすると同じように取れます。
+  それ以外（ghcr.io・quay.io など）は、ルールを足すかイメージを ECR に push してください。
 - Helm チャートは tofu を実行する手元の PC が取得するので、取得元はインターネットでかまいません（クラスターに届くのはマニフェストだけです）。
+
+### Docker Hub のイメージを使う
+
+VPC からインターネットへの経路は開けずに、**ECR の pull through cache に Docker Hub から取り込ませます**。
+取り込みは AWS 側が行い、ノードは VPC エンドポイント経由で自分の ECR から取るだけです。
+
+```
+Pod（image: <アカウント>.dkr.ecr.ap-northeast-1.amazonaws.com/docker-hub/library/nginx:latest）
+  → ecr のエンドポイント（VPC 内）→ ECR
+      → キャッシュに無ければ、AWS が Docker Hub から取り込む（VPC の外）
+```
+
+DNS は ECR（`amazonaws.com`）を引くだけなので、DNS Firewall の許可リストも変えずに済みます。
+一度取り込んだイメージはキャッシュから配るので、Docker Hub の pull 回数の制限にも当たりにくくなります。
+
+**1. Docker Hub のアクセストークンを Secrets Manager に保存する**
+
+Docker Hub の Account settings → Personal access tokens で、読み取り専用（Public Repo Read-only）のトークンを作ります。
+シークレット名は **`ecr-pullthroughcache/` で始める**必要があります（ECR の決まり）。
+
+```sh
+aws secretsmanager create-secret --region ap-northeast-1 \
+  --name ecr-pullthroughcache/docker-hub \
+  --secret-string '{"username":"<Docker Hub のユーザー名>","accessToken":"<アクセストークン>"}' \
+  --query ARN --output text
+```
+
+トークンは tfvars や state に入れないため、シークレットは OpenTofu の外で作り、ARN だけを渡します。
+
+**2. ARN を指定して apply する**
+
+```hcl
+# terraform.tfvars
+docker_hub_credentials_secret_arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:ecr-pullthroughcache/docker-hub-AbCdEf"
+```
+
+`docker-hub` を接頭辞にした pull through cache のルールができ、ノードの権限（`ecr:CreateRepository`・`ecr:BatchImportUpstreamImage`）の対象に
+`docker-hub/*` のリポジトリが加わります。
+
+**3. イメージ名を書き換える**
+
+| Docker Hub | 書き換え後 |
+|---|---|
+| `nginx:latest`（公式イメージ） | `<アカウント>.dkr.ecr.ap-northeast-1.amazonaws.com/docker-hub/library/nginx:latest` |
+| `bitnami/redis:7.2` | `<アカウント>.dkr.ecr.ap-northeast-1.amazonaws.com/docker-hub/bitnami/redis:7.2` |
+
+公式イメージには **`library/` が付く**点に注意してください。接頭辞は `tofu output docker_hub_cache_repository_prefix` で確認できます。
+
+```sh
+kubectl run nginx --image="$(tofu output -raw docker_hub_cache_repository_prefix)/library/nginx:latest"
+kubectl get pod nginx -w   # 初回は取り込みのぶん少し時間がかかる
+```
+
+**注意**
+
+- ルールがある限り、Docker Hub 上の**どのイメージでも**取れてしまいます。本番では、CI でスキャンしてから ECR にコピーする
+  （`crane copy`・`skopeo copy`）か、使ってよいイメージを Kyverno（OSS）などのポリシーで絞ってください。
+- Helm チャートの既定のイメージ（`docker.io/...`）は、values でイメージのリポジトリを書き換えます。
+  すべてのマニフェストを書き換えたくない場合は、Kyverno の mutate ポリシーでイメージ名を自動で書き換える方法もあります。
+- 自動で作られたリポジトリ（`docker-hub/...`）は OpenTofu の管理外です。削除の手順は「[削除](#削除)」を参照してください。
+- 実際の AWS では未検証です（モックの plan のみ確認）。
 
 ### HyperPod（`enable_hyperpod = true`）
 
@@ -1234,7 +1295,7 @@ HyperPod 専用のサブネットとセキュリティグループは `hyperpod.
 | `karpenter.tf` | ① `module "karpenter"`：AWS 側のロール・SQS・EventBridge ② `helm_release`：コントローラー本体 ③ `kubectl_manifest`：EC2NodeClass と NodePool |
 | `lb_controller.tf` | 公式の IAM ポリシー → ロール → Pod Identity の関連付けを作り、Helm で入れる |
 | `dns_firewall.tf` | DNS Firewall のルールグループ・ルール・VPC への関連付けと、DNS クエリログ |
-| `private_cluster.tf` | 閉域構成のときだけ: インターフェイスエンドポイントとその SG、ECR pull through cache とノード用の権限 |
+| `private_cluster.tf` | 閉域構成のときだけ: インターフェイスエンドポイントとその SG、ECR pull through cache（ECR Public・任意で Docker Hub）とノード用の権限 |
 | `checks.tf` | 変数の組み合わせのチェック（`precondition`） |
 | `variables.tf` | すべての変数と既定値。オン・オフできる機能の一覧にもなっている |
 | `outputs.tf` | 環境側（`providers.tf`・`gpu.tf`・`hyperpod.tf` など）に渡す値 |
@@ -1311,12 +1372,15 @@ tofu destroy
 
 閉域構成（`envs/eks-private`）では、kubectl・tofu ともに SSM ポートフォワードを張ったうえで実行し、
 `tofu destroy -var kube_api_server_override=https://127.0.0.1:8443` とします。
-ECR pull through cache が自動で作ったリポジトリ（`ecr-public/...`）は OpenTofu の管理外なので、残ったら消してください。
+ECR pull through cache が自動で作ったリポジトリ（`ecr-public/...`・`docker-hub/...`）は OpenTofu の管理外なので、残ったら消してください。
 
 ```sh
-aws ecr describe-repositories --query "repositories[?starts_with(repositoryName, 'ecr-public/')].repositoryName" --output text \
+aws ecr describe-repositories \
+  --query "repositories[?starts_with(repositoryName, 'ecr-public/') || starts_with(repositoryName, 'docker-hub/')].repositoryName" --output text \
   | tr '\t' '\n' | xargs -I{} aws ecr delete-repository --repository-name {} --force
 ```
+
+Docker Hub の認証情報のシークレット（`ecr-pullthroughcache/docker-hub`）も OpenTofu の外で作ったものなので、不要なら消してください。
 
 ## バージョンアップ
 

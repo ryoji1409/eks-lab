@@ -49,6 +49,11 @@ output "ecr_public_cache_repository_prefix" {
   value       = module.platform.ecr_public_cache_repository_prefix
 }
 
+output "docker_hub_cache_repository_prefix" {
+  description = "Docker Hub のイメージを pull through cache で取るときのリポジトリの接頭辞（例: <これ>/library/nginx:latest）"
+  value       = module.platform.docker_hub_cache_repository_prefix
+}
+
 output "karpenter_node_iam_role_name" {
   description = "Karpenter が起動するノードの IAM ロール名"
   value       = module.platform.karpenter_node_iam_role_name

@@ -68,6 +68,17 @@ variable "interface_endpoint_az_count" {
   default     = 1
 }
 
+variable "docker_hub_credentials_secret_arn" {
+  description = "Docker Hub のイメージを ECR pull through cache で取る場合の、Docker Hub の認証情報（Secrets Manager、名前は ecr-pullthroughcache/ で始める）の ARN。null なら使わない"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.docker_hub_credentials_secret_arn == null || can(regex(":secret:ecr-pullthroughcache/", coalesce(var.docker_hub_credentials_secret_arn, "x")))
+    error_message = "Secrets Manager のシークレット名は ecr-pullthroughcache/ で始める必要があります（ECR の要件）。"
+  }
+}
+
 variable "dns_firewall_default_action" {
   description = "DNS Firewall の許可リストに無いドメインの扱い。ALERT（記録だけ）で始め、DNS クエリログを確認してから BLOCK にする"
   type        = string

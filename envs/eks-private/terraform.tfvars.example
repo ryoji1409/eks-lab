@@ -22,6 +22,9 @@ nonroutable_cidr = "100.64.0.0/16"
 # インターフェイスエンドポイントを置く AZ の数（1 つあたり約 $10/月/AZ）
 interface_endpoint_az_count = 1
 
+# Docker Hub のイメージも使う場合（README の「Docker Hub のイメージを使う」を参照）
+# docker_hub_credentials_secret_arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:ecr-pullthroughcache/docker-hub-AbCdEf"
+
 # DNS Firewall: まず ALERT で DNS クエリログを確認し、問題なければ BLOCK にする
 dns_firewall_default_action = "ALERT"
 

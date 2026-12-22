@@ -84,6 +84,11 @@ output "ecr_public_cache_repository_prefix" {
   value       = local.private_cluster ? local.ecr_public_cache_repo : null
 }
 
+output "docker_hub_cache_repository_prefix" {
+  description = "Docker Hub のイメージを pull through cache で取るときのリポジトリの接頭辞（例: <これ>/library/nginx:latest）。無効なら null"
+  value       = local.docker_hub_cache_enabled ? local.docker_hub_cache_repo : null
+}
+
 output "dns_firewall_rule_group_id" {
   description = "DNS Firewall のルールグループ ID（無効時は null）"
   value       = try(aws_route53_resolver_firewall_rule_group.this[0].id, null)
