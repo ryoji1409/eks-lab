@@ -296,7 +296,46 @@ Pod → CoreDNS → Route 53 Resolver（VPC 内）→ インターネットの D
 
 `*.cluster.local`（Service の名前）は CoreDNS がクラスター内で答えるので、DNS Firewall には届きません。
 
-ルールは `dns_firewall.tf` にあり、番号の小さいものから評価します。
+#### 何を見ているか
+
+- 対象は、VPC 内から VPC の DNS に届く問い合わせです（オンプレミスから Resolver エンドポイント経由で入ってくる問い合わせも対象）。
+- 見ているのは**ドメイン名だけ**です。HTTPS などの通信の中身や、IP アドレスを直接指定した通信は見ません。
+- OS や Resolver のキャッシュが答えた問い合わせは DNS Firewall まで届かないので、評価もされません。
+
+#### 部品
+
+| 部品 | 中身 | このリポジトリ（`dns_firewall.tf`） |
+|---|---|---|
+| ドメインリスト | ドメインの一覧（`*.amazonaws.com` のようなワイルドカード可） | `allowed`（許可リスト）、`all`（`*` = すべて） |
+| ルール | ドメインリスト（または脅威の検知）＋ アクション ＋ 優先度 | 100 トンネリング / 110 DGA / 200 許可 / 300 それ以外 |
+| ルールグループ | ルールの束 | 1 つ（`<クラスター名>-dns-firewall`） |
+| 関連付け | ルールグループを VPC に付ける。関連付けごとに優先度を持つ | 優先度 101 |
+
+脅威を検知するルール（DNS Firewall Advanced）は、ドメインリストではなく問い合わせの形から DNS トンネリングや DGA を判定します。
+使えるアクションは BLOCK と ALERT だけです（ALLOW は不可）。
+
+#### 評価の順番
+
+```
+VPC に関連付けたルールグループを、関連付けの優先度が小さい順に
+  └ グループ内のルールを、ルールの優先度が小さい順に
+      └ 最初に一致したルールのアクションで確定（ここで評価は終わり）
+どれにも一致しなければ、普通に名前解決する
+```
+
+**ALLOW・BLOCK・ALERT のどれに一致しても、その時点で評価は終わります。**
+
+| アクション | 動き |
+|---|---|
+| ALLOW | 評価をやめて通す |
+| BLOCK | 評価をやめて止める。応答は NODATA（このリポジトリ）、NXDOMAIN、別の名前に差し替える OVERRIDE から選ぶ |
+| ALERT | 評価をやめて通し、ログに記録する |
+
+ALERT は「記録して次のルールへ進む」わけではありません。ALERT のルールを ALLOW より前に置くと、後ろの ALLOW は評価されなくなります。
+「それ以外すべて」のルールを最後（300）に置いているのはそのためです。
+ルールグループが複数ある場合も同じで、前のグループで ALLOW されると、後のグループの BLOCK は効きません。
+
+ルールの一覧:
 
 | 優先度 | ルール | 既定の構成 | 閉域構成 |
 |---|---|---|---|
@@ -305,11 +344,39 @@ Pod → CoreDNS → Route 53 Resolver（VPC 内）→ インターネットの D
 | 200 | 許可リスト（`amazonaws.com`、`api.aws`、`*.compute.internal` など） | なし | ALLOW |
 | 300 | それ以外すべて | なし | `dns_firewall_default_action`（既定 ALERT → 確認して BLOCK） |
 
-- 許可リストを作るときは、いきなり BLOCK にせず ALERT（記録だけ）で動かします。DNS クエリログで必要なドメインを洗い出してから BLOCK に切り替えます。
-- 検知の確度は `dns_firewall_confidence_threshold`（既定 HIGH = 誤検知が少ない）で変えられます。
-- DNS Firewall が応答できないときは、問い合わせを通します（`dns_firewall_fail_open = true`。可用性を優先）。
+#### 例（閉域構成・`dns_firewall_default_action = "ALERT"`）
+
+| Pod が問い合わせた名前 | 100 | 110 | 200 | 300 | 結果 |
+|---|---|---|---|---|---|
+| `sts.ap-northeast-1.amazonaws.com` | – | – | **ALLOW** | | 解決される（VPC エンドポイントの IP） |
+| `github.com` | – | – | – | **ALERT** | 解決され、ログに残る（BLOCK にすれば NODATA） |
+| `c2VjcmV0.attacker.example` | **BLOCK** | | | | NODATA。データは外に出ない |
+| `web.default.svc.cluster.local` | | | | | CoreDNS が答える（DNS Firewall に届かない） |
+
+通常の構成（`eks` など）には 200・300 が無いので、脅威に当たらなければ普通に解決されます。
+
+Pod の resolv.conf にはノードの検索ドメイン（`ap-northeast-1.compute.internal`）も入っています。
+そのため Pod が `github.com` を引くと、先に `github.com.ap-northeast-1.compute.internal` のような問い合わせも Resolver に届きます。
+これは許可リストの `*.compute.internal` で ALLOW になり「存在しない」と返るだけなので問題ありませんが、クエリログには多く出てきます。
+
+#### 気をつけるところ
+
+- **CNAME（別名）の先も検査される**：既定（INSPECT_REDIRECTION_DOMAIN）では、CNAME の先のドメインも 1 つずつ検査します。
+  許可リスト方式で BLOCK にすると、許可したドメインが許可リスト外の名前を CNAME で指している場合に、途中で止まります。
+  対処は、CNAME の先も許可リストに足すか、許可ルールを「最初の名前だけ検査し、先は信用する」（TRUST_REDIRECTION_DOMAIN）にするかです。
+  今の許可ルールは既定のままなので、ALERT のログで確認してから BLOCK にしてください。
+- **脅威のルールを許可リストより前に置いている**：`amazonaws.com` 宛てでも、トンネリングに見える問い合わせは BLOCK されます。
+  安全側の設計ですが、誤検知すると AWS の API が引けなくなるため、確度を HIGH（誤検知が少ない）にしています。
+  検知の確度は `dns_firewall_confidence_threshold` で変えられます。
+- **許可リストは ALERT で作る**：いきなり BLOCK にせず ALERT（記録だけ）で動かし、DNS クエリログで必要なドメインを洗い出してから BLOCK に切り替えます。
+- **DNS Firewall 自体が応答できないとき**は、問い合わせを通します（`dns_firewall_fail_open = true`。可用性を優先）。
 - **DNS Firewall が見るのは名前解決だけ**です。IP アドレスを直接指定した通信や、Pod が自前で行う DNS over HTTPS は止められません。
   経路の制御（閉域構成、Network Firewall、NetworkPolicy の Egress）と組み合わせて初めて意味があります。
+
+参考:
+[How Resolver DNS Firewall works](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall-overview.html) /
+[Rule actions](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall-rule-actions.html) /
+[Rule settings](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall-rule-settings.html)
 
 ### 割り切っているところ
 
