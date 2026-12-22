@@ -15,7 +15,7 @@ provider "awscc" {
 #
 # API エンドポイントがプライベートのみ（endpoint_public_access = false）のときは、VPC の外から直接は届かない。
 # SSM のポートフォワードで手元の 127.0.0.1:8443 を API エンドポイントにつなぎ、
-# kube_api_server_override = "https://127.0.0.1:8443" で tofu を実行する（README の「閉域構成」を参照）。
+# kube_api_server_override = "https://127.0.0.1:8443" で tofu を実行する（docs/private.md を参照）。
 # 証明書はエンドポイントのホスト名で発行されているので、tls_server_name で検証先の名前を合わせる。
 locals {
   kube_host            = coalesce(var.kube_api_server_override, module.platform.cluster_endpoint)

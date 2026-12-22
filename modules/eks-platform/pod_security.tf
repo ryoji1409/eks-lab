@@ -16,7 +16,7 @@
 #
 # kube-system は対象にしない（aws-node・kube-proxy など特権が必要な Pod が動くため）。
 # EKS は API サーバーの起動オプションを変えられないので、クラスター全体の既定値は設定できない。
-# 新しく作る namespace には、自分でラベルを付ける（README の「Pod Security Standards」を参照）。
+# 新しく作る namespace には、自分でラベルを付ける（docs/security.md の「Pod Security Standards」を参照）。
 ################################################################################
 locals {
   pod_security_labels = {

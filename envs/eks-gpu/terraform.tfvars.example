@@ -17,7 +17,7 @@ tags = {
   Owner = "me"
 }
 
-# GPU（初回は Service Quotas で G/VT インスタンスの vCPU 上限緩和が必要。README 参照）
+# GPU（初回は Service Quotas で G/VT インスタンスの vCPU 上限緩和が必要。docs/gpu.md 参照）
 gpu_instance_families = ["g6", "g5", "g4dn"]
 gpu_capacity_types    = ["spot", "on-demand"]
 gpu_limit             = 2   # 同時に起動できる GPU の合計数
