@@ -196,10 +196,11 @@ C_NONROUTE_FILL = "#F3EDFF"
 def build(icons, variant="eks") -> str:
     title_suffix, env_dir, gpu, cn, hp, priv, small = VARIANTS[variant]
     hpsub = hp and priv              # HyperPod 専用サブネット（AWS の参考構成）を描く
-    ex = 125 if (gpu or (hp and not hpsub)) else 0  # GPU / HyperPod ノード段の追加分（プライベートサブネット内）
+    ex = 125 if (gpu or (hp and not hpsub)) else (65 if priv else 0)  # GPU / HyperPod / Argo CD 段の追加分（プライベートサブネット内）
     pex = 150 if (cn or hpsub or (small and not priv)) else 0  # Pod / HyperPod / ルーティング可能サブネット段の追加分
     hpw = 250 if hp else 0          # HyperPod（SageMaker 側）列の追加分
-    W, H = 1620 + hpw, 1175 + ex + pex
+    ghw = 215 if priv else 0        # 閉域構成: 右端の GitHub（AWS の外）の列
+    W, H = 1620 + hpw + ghw, 1175 + ex + pex
     s = Svg(W, H, icons)
 
     # タイトル
@@ -212,7 +213,7 @@ def build(icons, variant="eks") -> str:
             s.text(640, 34, "※ HyperPod ノードでのカスタムネットワーキングは AWS ドキュメントに記載がなく、動作は未検証",
                    size=13, weight="bold", color="#D13212")
     if priv:
-        s.text(640, 34, "※ IGW・NAT なし。AWS API は VPC エンドポイント、ECR Public のイメージは pull through cache、DNS は許可リスト",
+        s.text(640, 34, "※ IGW・NAT なし。AWS API は VPC エンドポイント、公開イメージは pull through cache、DNS は許可リスト、Argo CD は ECR（OCI）から取得",
                size=13, weight="bold", color="#D13212")
 
     # 外部: 管理者 / インターネット
@@ -323,6 +324,14 @@ def build(icons, variant="eks") -> str:
             s.text(ax + 88, gy + 22, "GPU ノード（NodePool: gpu）", size=12, weight="bold", color="#B35400")
             s.text(ax + 88, gy + 40, "g6 / g5 / g4dn・Spot 優先\n要求時のみ起動（0 台から）\ntaint: nvidia.com/gpu\nNVIDIA device plugin (OSS)",
                    size=11, color="#414D5C")
+
+        if priv and i == 0:
+            # Argo CD（enable_argocd = true のとき）。マニフェストは GitHub ではなく ECR（OCI）から取る
+            ay = priv_y + 200
+            s.add(f'<rect x="{ax + 25}" y="{ay}" width="{az_w - 50}" height="58" fill="#FDF0EC" '
+                  f'stroke="#EF7B4D" stroke-dasharray="3 3"/>')
+            s.text(ax + 35, ay + 18, "Argo CD（enable_argocd）", size=12, weight="bold", color="#C2502A")
+            s.text(ax + 35, ay + 35, "マニフェストを ECR（OCI）から取得\nCronJob が ECR のトークンを更新", size=11, color="#414D5C")
 
         if hp and not hpsub:
             # HyperPod ノード（SageMaker 側のインスタンスの ENI がこの VPC に入る）
@@ -461,7 +470,7 @@ def build(icons, variant="eks") -> str:
     s.side("eventbridge", rx + 15, 560, "Amazon EventBridge", "Spot 中断 / リバランス /\nインスタンス状態変更")
     s.side("sqs", rx + 15, 650, "Amazon SQS", "Karpenter 中断キュー\n（controller がポーリング）")
     if priv:
-        s.side("ecr", rx + 15, 715, "Amazon ECR", "pull through cache:\nECR Public（Karpenter・LBC）\nを自分の ECR 経由で取得")
+        s.side("ecr", rx + 15, 715, "Amazon ECR", "pull through cache: ECR Public・\nQuay・registry.k8s.io（Docker Hub）\ngitops/apps: Argo CD の OCI")
         s.side("ssm", rx + 15, 825, "Systems Manager", "Session Manager\n（ポートフォワード・ノード）\nKarpenter の AMI 検索")
         s.text(rx + 15, 900, "Karpenter（閉域）:\n・settings.isolatedVPC = true\n・IAM API は使えない\n　→ instanceProfile を事前作成\n・料金 API も使わない（内蔵の価格表）",
                size=11, color="#414D5C")
@@ -477,6 +486,16 @@ def build(icons, variant="eks") -> str:
         mng_x = az_x0 + 80 - 60
         s.arrow([(110, 175), (150, 175), (150, priv_y + 100), (mng_x, priv_y + 100)])
         s.text(140, 495, "Session\nManager\n（ポート\nフォワード）", size=11, anchor="end", color=C_ARROW, italic=True)
+
+        # AWS の外: GitHub（マニフェストのリポジトリ）→ GitHub Actions が ECR に OCI で push
+        gx, gy, gw, gh = 1615 + hpw, 680, 190, 150
+        s.add(f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" rx="6" fill="#F6F8FA" stroke="#24292F" stroke-width="1.2"/>')
+        s.text(gx + gw / 2, gy + 24, "GitHub", size=14, anchor="middle", weight="bold", color="#24292F")
+        s.text(gx + gw / 2, gy + 44, "マニフェストのリポジトリ", size=11, anchor="middle", color="#414D5C")
+        s.text(gx + gw / 2, gy + 70, "GitHub Actions", size=12, anchor="middle", weight="bold", color="#24292F")
+        s.text(gx + gw / 2, gy + 88, "OIDC でロールを引き受け\n← ECR に OCI で push\n（tag: main / コミット SHA）\nVPC への受信は不要", size=11,
+               anchor="middle", color="#414D5C")
+        s.arrow([(gx, 735), (rx + 292, 735)])
     else:
         s.side("ecr", rx + 15, 760, "Amazon ECR Public", "Karpenter Helm チャート\nコンテナイメージ")
 

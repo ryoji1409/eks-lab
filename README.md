@@ -92,6 +92,8 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 インターネットへの経路（IGW・NAT）を持たない構成です。
 [EKS のプライベートクラスター](https://docs.aws.amazon.com/eks/latest/userguide/private-clusters.html) として公式にサポートされています。
 ノード・Pod は小さい VPC と同じく 100.64.0.0/16 に置きます。詳しくは「[閉域構成の使い方](#閉域構成の使い方envseks-private)」を参照してください。
+Argo CD（`enable_argocd = true`）は GitHub を直接見ず、GitHub Actions が ECR に push したマニフェスト（OCI）を取ります
+（「[Argo CD で GitOps をする](#argo-cd-で-gitops-をするgithub-を直接見ない)」を参照）。
 
 ### 閉域構成 + SageMaker HyperPod（`envs/eks-private`、`enable_hyperpod = true`）
 
