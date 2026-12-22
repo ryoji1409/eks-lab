@@ -46,6 +46,9 @@ ICON_FILES = {
     "dnsfw": "Resource-Icons_*/Res_Networking-Content-Delivery/Res_Amazon-Route-53_Resolver-DNS-Firewall_48.svg",
 }
 
+# Argo のロゴ（リポジトリには入れない。--argo-icon で指定する。取得元は docs/development.md を参照）
+ARGO_ICON_URL = "https://raw.githubusercontent.com/cncf/artwork/main/projects/argo/icon/color/argo-icon-color.svg"
+
 FONT = "Helvetica, Arial, 'Hiragino Sans', 'Noto Sans CJK JP', 'Noto Sans JP', sans-serif"
 
 # AWS 公式の グループ配色
@@ -84,13 +87,15 @@ def to_symbol(key: str, src: str) -> str:
     return f'<symbol id="icon-{key}" viewBox="{viewbox}">{body}</symbol>'
 
 
-def load_icons(root: Path) -> dict:
+def load_icons(root: Path, argo_icon: Path | None = None) -> dict:
     icons = {}
     for key, pattern in ICON_FILES.items():
         matches = [p for p in root.glob(pattern) if "__MACOSX" not in p.parts]
         if not matches:
             raise SystemExit(f"icon not found: {pattern}")
         icons[key] = to_symbol(key, matches[0].read_text(encoding="utf-8"))
+    if argo_icon:
+        icons["argo"] = to_symbol("argo", argo_icon.read_text(encoding="utf-8"))
     return icons
 
 
@@ -330,8 +335,10 @@ def build(icons, variant="eks") -> str:
             ay = priv_y + 200
             s.add(f'<rect x="{ax + 25}" y="{ay}" width="{az_w - 50}" height="58" fill="#FDF0EC" '
                   f'stroke="#EF7B4D" stroke-dasharray="3 3"/>')
-            s.text(ax + 35, ay + 18, "Argo CD（enable_argocd）", size=12, weight="bold", color="#C2502A")
-            s.text(ax + 35, ay + 35, "マニフェストを ECR（OCI）から取得\nCronJob が ECR のトークンを更新", size=11, color="#414D5C")
+            if "argo" in s.icons:
+                s.icon("argo", ax + 30, ay + 9, 40)
+            s.text(ax + 74, ay + 18, "Argo CD（enable_argocd）", size=12, weight="bold", color="#C2502A")
+            s.text(ax + 74, ay + 35, "ECR（OCI）からマニフェスト取得\nCronJob が ECR トークンを更新", size=11, color="#414D5C")
 
         if hp and not hpsub:
             # HyperPod ノード（SageMaker 側のインスタンスの ENI がこの VPC に入る）
@@ -538,10 +545,14 @@ def build(icons, variant="eks") -> str:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--icons", required=True, type=Path, help="AWS アイコンパッケージを展開したディレクトリ")
+    parser.add_argument("--argo-icon", type=Path,
+                        help=f"Argo のロゴの SVG（省略するとロゴなしで描く）。取得元: {ARGO_ICON_URL}")
     parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
 
-    icons = load_icons(args.icons)
+    icons = load_icons(args.icons, args.argo_icon)
+    if not args.argo_icon:
+        print("note: --argo-icon が無いので、Argo CD はロゴなしで描きます")
     for variant, name in [
         ("eks", "architecture-eks.svg"),
         ("gpu", "architecture-gpu.svg"),

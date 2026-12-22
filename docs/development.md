@@ -124,11 +124,14 @@ tofu test
 構成図は [AWS Architecture Icons](https://aws.amazon.com/jp/architecture/icons/) を使って生成しています。
 アイコンパッケージを展開して実行すると、`docs/architecture-*.svg`（EKS のみ・GPU・カスタムネットワーキング・
 HyperPod・HyperPod + カスタムネットワーキング・閉域構成・閉域構成 + HyperPod・小さい VPC の 8 枚）を出力します。
+Argo CD のロゴは [CNCF のアートワーク](https://github.com/cncf/artwork/blob/main/examples/graduated.md#argo-logos)のものを使います。リポジトリには入れていないので、取得して `--argo-icon` で指定します（省略するとロゴなしで描きます）。
 アイコンは SVG の中に `<symbol>` として埋め込むので、GitHub の raw ファイル（`raw.githubusercontent.com`）として開いても表示されます
 （`data:` URI の画像は、raw ファイルの配信に付く CSP で表示されません）。
 
 ```sh
-python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxxx
+curl -sSL -o /tmp/argo-icon-color.svg \
+  https://raw.githubusercontent.com/cncf/artwork/main/projects/argo/icon/color/argo-icon-color.svg
+python3 docs/diagram/generate_architecture.py --icons /path/to/Icon-package_xxxx --argo-icon /tmp/argo-icon-color.svg
 ```
 
 
