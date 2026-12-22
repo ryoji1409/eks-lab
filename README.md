@@ -16,6 +16,8 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 | 小さい VPC | `envs/eks-small-vpc` | オンプレミスからルーティングできる CIDR が /24 しか無い場合。ノード・Pod を 100.64.0.0/16 に置く |
 | 閉域構成 | `envs/eks-private` | インターネットへの経路なし。AWS API は VPC エンドポイント、DNS は許可リスト。ノード・Pod・HyperPod（任意）を 100.64.0.0/16 に置く |
 
+これとは別に、アカウント全体で 1 回だけ作るもの（CloudTrail）を `envs/account-baseline` に置いています（「[CloudTrail](#cloudtrailenvsaccount-baseline)」を参照）。
+
 共通部分は `modules/eks-platform`（HyperPod は `modules/hyperpod`）にまとめ、各環境はそれを呼び出すだけです。state も環境ごとに別々です。
 コードの中身は「[コードの読み方（OpenTofu）](#コードの読み方opentofu)」で説明しています。
 
@@ -30,6 +32,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 │   ├── private_cluster.tf       # enable_private_cluster = true のときだけ（VPC エンドポイント, ECR pull through cache）
 │   ├── lb_controller.tf         # AWS Load Balancer Controller
 │   ├── iam.tf                   # Pod Identity の信頼ポリシー, VPC CNI のロール
+│   ├── pod_security.tf          # Pod Security Standards（namespace のラベル）
 │   ├── checks.tf                # 変数の組み合わせのチェック
 │   ├── policies/                # 公式の IAM ポリシー（AWS Load Balancer Controller）
 │   └── variables.tf             # 細かい調整項目はここ（既定値はコスト優先）
@@ -38,6 +41,7 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 │   ├── lifecycle/               # ライフサイクルスクリプト
 │   └── scripts/                 # Helm チャートの取得
 ├── envs/
+│   ├── account-baseline/        # アカウントに 1 つ: CloudTrail（EKS とは独立）
 │   ├── eks/                     # EKS のみ
 │   ├── eks-gpu/                 # + gpu.tf
 │   ├── eks-custom-networking/   # main.tf で enable_custom_networking = true
@@ -173,6 +177,7 @@ sequenceDiagram
 | EBS・KMS・CloudWatch Logs | 約 $0.01 | |
 | VPC フローログ・DNS クエリログ（S3）・S3 ゲートウェイエンドポイント | ほぼ $0 | ログは量に比例（検証の通信量ならごくわずか）。エンドポイントは無料 |
 | DNS Firewall | ほぼ $0 | 問い合わせ数に応じた従量。検証の量ならごくわずか |
+| CloudTrail（`envs/account-baseline`） | ほぼ $0 | 管理イベントの最初の証跡は無料。S3 の保存料のみ（EKS を消しても残す想定） |
 | **合計（EKS のみ、アイドル時）** | **約 $0.15（約 $110/月）** | Karpenter ノードを起動すればその分追加 |
 
 閉域構成（`envs/eks-private`）は fck-nat の代わりに、インターフェイスエンドポイント 11 個 × 1 AZ（約 $0.15/時、約 $110/月）が加わります。3 AZ に置くとその 3 倍です。
@@ -208,9 +213,12 @@ aws ec2 describe-spot-price-history --region ap-northeast-1 \
 | **VPC フローログ** | VPC 内の通信を S3 に記録。7 日で削除（`enable_flow_logs`, `log_retention_days`） |
 | **DNS Firewall** | VPC の DNS への問い合わせのうち、DNS トンネリングと DGA（マルウェアが自動生成するドメイン）の疑いがあるものを止める（`enable_dns_firewall`）。閉域構成では許可リスト方式 |
 | **DNS クエリログ** | どの IP がどのドメインを問い合わせたか、DNS Firewall の判定を S3 に記録（`enable_dns_query_logs`） |
+| **Pod Security Standards** | `default` namespace で特権コンテナなどを禁止（enforce = baseline）、restricted に足りない点は警告（`pod_security_namespaces`、下の「Pod Security Standards」を参照） |
 | **S3 ゲートウェイエンドポイント** | S3 宛て（ECR のイメージ本体を含む）の通信を NAT を通さず AWS 内で済ませる（`enable_s3_gateway_endpoint`） |
 
 太字のものは `modules/eks-platform/variables.tf` の変数でオン・オフできます（既定はすべてオン）。
+
+アカウント全体の操作記録（CloudTrail）は、EKS の環境とは別の `envs/account-baseline` で作ります（下の「CloudTrail」を参照）。
 
 ### IAM
 
@@ -248,6 +256,131 @@ aws iam list-attached-role-policies --role-name "$(tofu output -raw karpenter_no
 - HyperPod の実行ロールには、これまでどおり `AmazonEKS_CNI_Policy` を付けています（HyperPod のノードは SageMaker が管理するため）。HyperPod のノード上の aws-node が Pod Identity とノードのロールのどちらを使うかは未検証です。
 - 人の権限は今は「管理者」1 種類だけです。本番では IAM Identity Center（SSO）のロールを登録し、閲覧者（`AmazonEKSViewPolicy`）や namespace 単位の開発者（`AmazonEKSEditPolicy`、`access_scope.type = "namespace"`）などに分けてください。
 - CI から tofu を実行するなら、アクセスキーではなく GitHub Actions の OIDC でロールを引き受けます。
+
+### Pod Security Standards
+
+Kubernetes 標準の **Pod Security Admission** で、namespace ごとに Pod の設定を検査します。追加のソフトは要りません。
+namespace にラベルを付けると、Pod を作るときに API サーバーが確認します（`pod_security.tf`）。
+
+| レベル | 禁止するもの | 例 |
+|---|---|---|
+| privileged | なし | kube-system（aws-node・kube-proxy は特権が必要） |
+| **baseline** | ノードを乗っ取れる設定: 特権コンテナ、hostNetwork / hostPID、hostPath ボリューム、危険な capabilities の追加 | 普通のアプリ（root で動く nginx なども動く） |
+| **restricted** | baseline に加えて: root での実行、権限の昇格（`allowPrivilegeEscalation`）、capabilities を全部落としていないこと、seccomp の未指定 | セキュリティを意識して作ったアプリ |
+
+ラベルには 3 つのモードがあります。
+
+| モード | 違反したとき | このリポジトリの既定 |
+|---|---|---|
+| enforce | Pod を作らせない | baseline（`pod_security_enforce`） |
+| warn | 作れるが、kubectl に警告を出す | restricted（`pod_security_warn`） |
+| audit | 作れるが、監査ログ（コントロールプレーンログの audit）に記録する | restricted（`pod_security_warn`） |
+
+「enforce は緩め、warn / audit は厳しめ」にしておくと、今のアプリを止めずに、restricted に上げたときに何が引っかかるかが分かります。
+警告が出なくなったら `pod_security_enforce = "restricted"` に上げます。
+
+**試す**
+
+```sh
+kubectl get ns default --show-labels
+
+# 特権コンテナは baseline で拒否される
+kubectl run priv --image=public.ecr.aws/docker/library/busybox:stable --restart=Never \
+  --overrides='{"spec":{"containers":[{"name":"priv","image":"public.ecr.aws/docker/library/busybox:stable","command":["sleep","3600"],"securityContext":{"privileged":true}}]}}'
+# Error from server (Forbidden): ... violates PodSecurity "baseline:latest": privileged ...
+
+# 普通の Pod は作れるが、restricted に足りない点が警告される
+kubectl run web --image=public.ecr.aws/nginx/nginx:stable
+# Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false, ...
+kubectl delete pod web
+```
+
+**自分で作る namespace**
+
+対象は `pod_security_namespaces` に書いた namespace（既定は `default`）だけです。
+EKS では API サーバーの起動オプションを変えられないため、「すべての namespace の既定値」は設定できません。
+アプリ用の namespace は、作るときにラベルを付けてください。
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: my-app
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+```
+
+モジュールで付けたい場合は、namespace を作ってから `pod_security_namespaces` に足します
+（`main.tf` の `module "platform"` に `pod_security_namespaces = ["default", "my-app"]`）。
+ラベルを付けるだけで、namespace 自体は作りも消しもしません（`apply_only`）。
+
+**注意**
+
+- kube-system は対象にできません（変数のチェックでエラーになります）。GPU の device plugin（`nvidia-device-plugin`）や
+  HyperPod の依存コンポーネントのように、特権が必要なものはラベルの無い namespace で動かしています。
+- ラベルを付けても、**すでに動いている Pod は止まりません**。検査されるのは新しく作る Pod だけです（上げる前に `kubectl label --dry-run=server --overwrite ns default pod-security.kubernetes.io/enforce=restricted` を実行すると、違反している Pod が警告で表示されます）。
+- 「許可したレジストリのイメージだけ」「`:latest` 禁止」のような細かいルールは Pod Security Standards ではできません。Kyverno（OSS）などのポリシーエンジンを使います。
+
+### CloudTrail（`envs/account-baseline`）
+
+CloudTrail は、AWS の API の呼び出し（**誰が・いつ・どこから・何をしたか**）を記録します。
+「ロールを引き受けた」「セキュリティグループを開けた」「EKS のアクセスエントリを足した」といった操作はすべてここに残ります。
+事故の調査は、まずここから始まります。
+
+```
+人・CI・Pod（Pod Identity）・AWS のサービス
+   └ AWS の API を呼ぶ ─→ CloudTrail ─→ S3（envs/account-baseline のバケット）
+                                         └ ダイジェストファイルで改ざん・削除を検知できる
+```
+
+CloudTrail のコンソールの「イベント履歴」でも、90 日分は証跡を作らなくても無料で見られます。
+証跡を作る意味は、**90 日より長く残すこと**と、**改ざんを検知できる形で自分の S3 に残すこと**です。
+
+| 設定 | 値 | 理由 |
+|---|---|---|
+| 対象リージョン | 全リージョン（`is_multi_region_trail`） | 使っていないリージョンでの不審な操作（GPU で暗号資産を掘るなど）も記録する |
+| グローバルサービス | 含める | IAM・STS の操作を記録する |
+| イベント | 管理イベント（読み取り・書き込み） | 最初の 1 つの証跡は無料。データイベント（S3 のオブジェクトの読み書きなど）は量が多く有料なので記録しない |
+| ログファイルの検証 | 有効 | 1 時間ごとのダイジェストファイルで、ログの改ざん・削除を後から確かめられる |
+| 保存期間 | 365 日（`log_retention_days`） | 事故の調査は後から始まることが多いので、ほかのログ（7 日）より長くする |
+| S3 バケット | パブリックアクセスのブロック、ACL 無効、バージョニング、HTTPS のみ、`force_destroy = false` | 監査ログなので、誤って消さないようにする |
+
+EKS の環境とは別の state にしています。証跡は**アカウントに 1 つあれば十分**で、EKS のクラスターを作り直しても残しておきたいからです。
+
+```sh
+cd envs/account-baseline
+cp terraform.tfvars.example terraform.tfvars
+tofu init && tofu apply
+```
+
+**見てみる**
+
+```sh
+# 直近の操作（イベント履歴。証跡がなくても 90 日分見られる）
+aws cloudtrail lookup-events --region ap-northeast-1 --max-results 20 \
+  --query 'Events[].[EventTime,Username,EventName]' --output table
+
+# EKS のアクセスエントリを誰が作ったか
+aws cloudtrail lookup-events --region ap-northeast-1 \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=CreateAccessEntry \
+  --query 'Events[].[EventTime,Username]' --output table
+
+# S3 のログが改ざん・削除されていないか（ダイジェストファイルで検証）
+aws cloudtrail validate-logs --trail-arn "$(tofu output -raw trail_arn)" \
+  --start-time "$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)"   # Linux は date -u -d '1 day ago' ...
+```
+
+S3 に溜まったログを検索するには、Athena でテーブルを作ります（CloudTrail のコンソールの「イベント履歴」→「Athena テーブルを作成」）。
+
+**注意**
+
+- **AWS Organizations で組織の証跡がすでにある場合は不要**です（二重の証跡は有料です）。会社のアカウントなら管理者に確認してください。
+- Kubernetes の中の操作（`kubectl apply` など）は CloudTrail には残りません。それはコントロールプレーンログの audit（CloudWatch Logs）に残ります。
+  CloudTrail が AWS の操作、audit ログがクラスターの中の操作、と覚えておくと区別しやすいです。
+- 本番では、ログを**別のアカウント**（ログ専用アカウント）の S3 に送り、そのアカウントの管理者以外は消せないようにします（S3 Object Lock を使うこともあります）。
+- バケットは `force_destroy = false` なので、`tofu destroy` の前にバケットを空にする必要があります（バージョニングしているので古いバージョンも消す）。
 
 ### NetworkPolicy を試す
 
@@ -387,6 +520,8 @@ Pod の resolv.conf にはノードの検索ドメイン（`ap-northeast-1.compu
 | 外向きの通信 | ノードも fck-nat も、インターネットへは宛先を問わず出られる（DNS Firewall は脅威の検知だけ） | 閉域構成（`envs/eks-private`）にするか、AWS Network Firewall・プロキシ（Squid など）で宛先を許可リスト化。NetworkPolicy の Egress ルールで Pod 単位に絞る |
 | API エンドポイント | IP で絞っているがインターネットから見える | プライベートのみにして、VPN（Client VPN・WireGuard など）や SSM のポートフォワードから操作する（`envs/eks-private` はこの形）。自宅の IP が変わったら `endpoint_public_access_cidrs` を直すこと |
 | 実行時の脅威検知 | なし | OSS の Falco（または GuardDuty の EKS Runtime Monitoring） |
+| アカウントの脅威検知 | なし（CloudTrail で記録だけ） | GuardDuty（盗まれた認証情報の悪用、不審な API の呼び出しを検知）、AWS Budgets のアラート |
+| Pod Security Standards | `default` namespace だけ、enforce は baseline | アプリの namespace すべてに付け、restricted に上げる。付け忘れは Kyverno などで防ぐ |
 | NAT の冗長性 | fck-nat 1 台（1 AZ）。障害時は ASG が作り直すまで数分間外に出られない | `nat_type = "nat-gateway-per-az"` |
 | VPC インターフェイスエンドポイント（ECR・STS など） | なし（NAT 経由）。`envs/eks-private` だけ 1 AZ に置く | 1 つあたり約 $10/月/AZ。本番では各 AZ に置く（`interface_endpoint_az_count = 3`） |
 | エンドポイントポリシー | 既定（すべて許可） | 自分のアカウント・組織のリソースだけに絞る（データペリメーター。`aws:ResourceAccount` など） |
@@ -1273,7 +1408,7 @@ HyperPod 専用のサブネットとセキュリティグループは `hyperpod.
 ```
 ① vpc.tf / nat.tf / small_vpc.tf / security.tf   ネットワーク
         ▼
-② iam.tf → eks.tf                               クラスター本体＋ノード不要のアドオン
+② iam.tf → eks.tf → pod_security.tf             クラスター本体＋ノード不要のアドオン、namespace のラベル
         ▼
 ③ custom_networking.tf                          ENIConfig（カスタムネットワーキングのときだけ）
         ▼
@@ -1296,6 +1431,7 @@ HyperPod 専用のサブネットとセキュリティグループは `hyperpod.
 | `lb_controller.tf` | 公式の IAM ポリシー → ロール → Pod Identity の関連付けを作り、Helm で入れる |
 | `dns_firewall.tf` | DNS Firewall のルールグループ・ルール・VPC への関連付けと、DNS クエリログ |
 | `private_cluster.tf` | 閉域構成のときだけ: インターフェイスエンドポイントとその SG、ECR pull through cache（ECR Public・任意で Docker Hub）とノード用の権限 |
+| `pod_security.tf` | 既存の namespace に Pod Security Standards のラベルだけを付ける（`server_side_apply` と `apply_only`） |
 | `checks.tf` | 変数の組み合わせのチェック（`precondition`） |
 | `variables.tf` | すべての変数と既定値。オン・オフできる機能の一覧にもなっている |
 | `outputs.tf` | 環境側（`providers.tf`・`gpu.tf`・`hyperpod.tf` など）に渡す値 |
@@ -1369,6 +1505,8 @@ kubectl delete nodepool --all
 kubectl get nodeclaims                # 空になるまで待つ
 tofu destroy
 ```
+
+`envs/account-baseline`（CloudTrail）は EKS を消しても残しておく想定です。消す場合は、先にバケットを空にします（監査ログなので `force_destroy = false` にしています）。
 
 閉域構成（`envs/eks-private`）では、kubectl・tofu ともに SSM ポートフォワードを張ったうえで実行し、
 `tofu destroy -var kube_api_server_override=https://127.0.0.1:8443` とします。

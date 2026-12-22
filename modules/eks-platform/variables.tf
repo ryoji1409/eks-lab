@@ -350,3 +350,41 @@ variable "interface_endpoint_az_count" {
     error_message = "interface_endpoint_az_count は 1〜3 です。"
   }
 }
+
+################################################################################
+# Pod Security Standards（pod_security.tf）
+################################################################################
+variable "pod_security_namespaces" {
+  description = "Pod Security Standards のラベルを付ける namespace（作られていれば）。kube-system は入れないこと（特権の Pod が動くため）"
+  type        = list(string)
+  default     = ["default"]
+  nullable    = false
+
+  validation {
+    condition     = !contains(var.pod_security_namespaces, "kube-system")
+    error_message = "kube-system には aws-node・kube-proxy など特権が必要な Pod があるため、対象にできません。"
+  }
+}
+
+variable "pod_security_enforce" {
+  description = "違反する Pod を作らせないレベル（privileged / baseline / restricted）"
+  type        = string
+  default     = "baseline"
+
+  validation {
+    condition     = contains(["privileged", "baseline", "restricted"], var.pod_security_enforce)
+    error_message = "privileged / baseline / restricted のいずれかを指定してください。"
+  }
+}
+
+variable "pod_security_warn" {
+  description = "警告と監査ログの記録だけを行うレベル（privileged / baseline / restricted）。enforce より厳しくしておくと、次に上げるときの影響が分かる"
+  type        = string
+  default     = "restricted"
+
+  validation {
+    condition     = contains(["privileged", "baseline", "restricted"], var.pod_security_warn)
+    error_message = "privileged / baseline / restricted のいずれかを指定してください。"
+  }
+}
+

@@ -1,0 +1,19 @@
+terraform {
+  required_version = ">= 1.10.0" # OpenTofu
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = ">= 6.0"
+    }
+  }
+
+  # 複数人・複数端末で使う場合はリモート state を推奨（OpenTofu 1.10+ は S3 ネイティブロック対応）
+  # backend "s3" {
+  #   bucket       = "my-tfstate-bucket"
+  #   key          = "eks-lab/account-baseline/terraform.tfstate"
+  #   region       = "ap-northeast-1"
+  #   use_lockfile = true
+  #   encrypt      = true
+  # }
+}

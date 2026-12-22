@@ -1,0 +1,4 @@
+# アカウント全体のベースライン（CloudTrail）。アカウントに 1 回だけ apply する
+region             = "ap-northeast-1"
+trail_name         = "account-trail"
+log_retention_days = 365
