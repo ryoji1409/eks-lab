@@ -1,0 +1,45 @@
+# GitHub のマニフェストのリポジトリに置くワークフローの例（.github/workflows/ に置く）。
+# main に merge されると、manifests/ を OCI アーティファクトとして ECR に push する。
+#   - タグ main      : Argo CD の Application が追いかけるタグ（push のたびに付け替える）
+#   - タグ <コミット SHA> : どのコミットのマニフェストかを後から追える。戻すときはこのタグを main に付け直す
+#
+# リポジトリの Settings → Secrets and variables → Actions の Variables に次を登録する:
+#   AWS_ROLE_ARN    : tofu output -raw github_actions_role_arn
+#   AWS_REGION      : ap-northeast-1
+#   ECR_REPOSITORY  : tofu output -raw argocd_gitops_repository_url
+name: push-manifests
+
+on:
+  push:
+    branches: [main]
+    paths: ["manifests/**"]
+
+permissions:
+  id-token: write # OIDC のトークンを取る（アクセスキーは使わない）
+  contents: read
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: oras-project/setup-oras@v1
+
+      - name: Push manifests to ECR (OCI)
+        env:
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+        run: |
+          REGISTRY="${ECR_REPOSITORY%%/*}"
+          aws ecr get-login-password | oras login --username AWS --password-stdin "$REGISTRY"
+          cd manifests
+          # ディレクトリを 1 つのレイヤー（tar+gzip）にまとめて push する（Argo CD は 1 レイヤーを前提にしている）
+          oras push "$ECR_REPOSITORY:${GITHUB_SHA}" . \
+            --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --annotation "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          oras tag "$ECR_REPOSITORY:${GITHUB_SHA}" main

@@ -1,0 +1,35 @@
+# Argo CD が ECR（OCI）から取って適用するマニフェストの例。
+# 閉域構成なので、イメージは pull through cache 経由（public.ecr.aws/... → <ECR>/ecr-public/...）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hello
+  template:
+    metadata:
+      labels:
+        app: hello
+    spec:
+      containers:
+        - name: nginx
+          # ACCOUNT_ID と REGION は自分の値に置き換える（元は public.ecr.aws/nginx/nginx:stable）
+          image: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/ecr-public/nginx/nginx:stable
+          ports:
+            - containerPort: 80
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello
+spec:
+  selector:
+    app: hello
+  ports:
+    - port: 80
+      targetPort: 80

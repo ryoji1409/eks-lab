@@ -67,3 +67,24 @@ output "hyperpod_subnet" {
   description = "HyperPod 専用サブネット"
   value       = try(aws_subnet.hyperpod[0].id, null)
 }
+
+output "argocd_gitops_oci_url" {
+  description = "Argo CD の Application の repoURL に書く値（oci://...）"
+  value       = local.gitops_oci_url
+}
+
+output "argocd_gitops_repository_url" {
+  description = "GitHub Actions が oras push する先（oci:// なし）"
+  value       = local.argocd_enabled ? local.gitops_repository_url : null
+}
+
+output "github_actions_role_arn" {
+  description = "GitHub Actions のワークフローで引き受けるロールの ARN（aws-actions/configure-aws-credentials の role-to-assume）"
+  value       = try(aws_iam_role.github_actions_gitops[0].arn, null)
+}
+
+output "pull_through_cache_repository_prefixes" {
+  description = "pull through cache の接頭辞（上流のレジストリ → 自分の ECR のパス）"
+  value       = module.platform.pull_through_cache_repository_prefixes
+}
+

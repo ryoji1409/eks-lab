@@ -84,6 +84,18 @@ output "ecr_public_cache_repository_prefix" {
   value       = local.private_cluster ? local.ecr_public_cache_repo : null
 }
 
+output "pull_through_cache_repository_prefixes" {
+  description = "閉域構成で使える pull through cache の接頭辞（上流のレジストリ → 自分の ECR のパス）。閉域構成でなければ空"
+  value = local.private_cluster ? merge(
+    {
+      "public.ecr.aws"  = local.ecr_public_cache_repo
+      "quay.io"         = local.quay_cache_repo
+      "registry.k8s.io" = local.k8s_cache_repo
+    },
+    local.docker_hub_cache_enabled ? { "docker.io" = local.docker_hub_cache_repo } : {}
+  ) : {}
+}
+
 output "docker_hub_cache_repository_prefix" {
   description = "Docker Hub のイメージを pull through cache で取るときのリポジトリの接頭辞（例: <これ>/library/nginx:latest）。無効なら null"
   value       = local.docker_hub_cache_enabled ? local.docker_hub_cache_repo : null

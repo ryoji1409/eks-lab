@@ -24,7 +24,12 @@ locals {
   docker_hub_cache_repo    = "${local.ecr_registry}/docker-hub"
 
   # pull through cache のリポジトリの接頭辞（ノードの権限の対象）
-  pull_through_cache_prefixes = concat(["ecr-public"], local.docker_hub_cache_enabled ? ["docker-hub"] : [])
+  # Quay（Argo CD など）と registry.k8s.io（kubectl など）は認証なしで取り込める
+  quay_cache_repo = "${local.ecr_registry}/quay"
+  k8s_cache_repo  = "${local.ecr_registry}/k8s"
+
+  # pull through cache のリポジトリの接頭辞（ノードの権限の対象）
+  pull_through_cache_prefixes = concat(["ecr-public", "quay", "k8s"], local.docker_hub_cache_enabled ? ["docker-hub"] : [])
 }
 
 # エンドポイントの SG: VPC 内（プライマリ + セカンダリ CIDR）からの HTTPS だけ受ける
@@ -70,7 +75,7 @@ resource "aws_vpc_endpoint" "interface" {
 }
 
 ################################################################################
-# ECR pull through cache（ECR Public → 自分の ECR）
+# ECR pull through cache（ECR Public・Quay・registry.k8s.io・Docker Hub → 自分の ECR）
 # 初回の pull で ecr-public/<元のリポジトリ> が自動で作られ、以降はキャッシュから取る
 ################################################################################
 resource "aws_ecr_pull_through_cache_rule" "ecr_public" {
@@ -78,6 +83,22 @@ resource "aws_ecr_pull_through_cache_rule" "ecr_public" {
 
   ecr_repository_prefix = "ecr-public"
   upstream_registry_url = "public.ecr.aws"
+}
+
+# Quay（quay.io）: Argo CD 本体のイメージ（quay.io/argoproj/argocd）など
+resource "aws_ecr_pull_through_cache_rule" "quay" {
+  count = local.private_cluster ? 1 : 0
+
+  ecr_repository_prefix = "quay"
+  upstream_registry_url = "quay.io"
+}
+
+# Kubernetes のレジストリ（registry.k8s.io）: kubectl のイメージ（registry.k8s.io/kubectl）など
+resource "aws_ecr_pull_through_cache_rule" "k8s" {
+  count = local.private_cluster ? 1 : 0
+
+  ecr_repository_prefix = "k8s"
+  upstream_registry_url = "registry.k8s.io"
 }
 
 # Docker Hub（任意）。認証情報は Secrets Manager（名前は ecr-pullthroughcache/ で始める）。

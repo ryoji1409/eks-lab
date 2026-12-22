@@ -47,9 +47,10 @@ OpenTofu で Amazon EKS を構築・運用する検証用リポジトリです�
 │   ├── eks-custom-networking/   # main.tf で enable_custom_networking = true
 │   ├── eks-hyperpod/            # main.tf で modules/hyperpod を呼ぶ
 │   ├── eks-small-vpc/           # main.tf で vpc_cidr = /24, nonroutable_cidr = 100.64.0.0/16
-│   └── eks-private/             # main.tf で enable_private_cluster = true, + hyperpod.tf（任意）
+│   └── eks-private/             # main.tf で enable_private_cluster = true, + hyperpod.tf・argocd.tf（任意）
 │       └── tests/               # 各環境にモックで plan するテスト
 ├── examples/load-balancer/      # NLB（internal / internet-facing）を試すマニフェスト
+├── examples/argocd-oci/         # 閉域構成の Argo CD: GitHub Actions のワークフロー, マニフェスト, Application
 └── docs/                        # 構成図
 ```
 
@@ -1296,8 +1297,10 @@ find /tmp/dnslogs -name '*.gz' -exec gzcat {} + | grep '"firewall_rule_action":"
 
 - ECR Public にあるイメージは、`<アカウント>.dkr.ecr.ap-northeast-1.amazonaws.com/ecr-public/<元のパス>` に書き換えれば取れます
   （例: `public.ecr.aws/nginx/nginx:stable` → `.../ecr-public/nginx/nginx:stable`）。最初の pull でリポジトリが自動で作られます。
+- quay.io と registry.k8s.io のイメージも同じように取れます（`.../quay/<元のパス>`、`.../k8s/<元のパス>`）。
+  接頭辞の一覧は `tofu output pull_through_cache_repository_prefixes` で確認できます。
 - Docker Hub のイメージは、次の「Docker Hub のイメージを使う」の設定をすると同じように取れます。
-  それ以外（ghcr.io・quay.io など）は、ルールを足すかイメージを ECR に push してください。
+  それ以外（ghcr.io など認証が要るもの）は、ルールを足すかイメージを ECR に push してください。
 - Helm チャートは tofu を実行する手元の PC が取得するので、取得元はインターネットでかまいません（クラスターに届くのはマニフェストだけです）。
 
 ### Docker Hub のイメージを使う
@@ -1360,6 +1363,115 @@ kubectl get pod nginx -w   # 初回は取り込みのぶん少し時間がかか
   すべてのマニフェストを書き換えたくない場合は、Kyverno の mutate ポリシーでイメージ名を自動で書き換える方法もあります。
 - 自動で作られたリポジトリ（`docker-hub/...`）は OpenTofu の管理外です。削除の手順は「[削除](#削除)」を参照してください。
 - 実際の AWS では未検証です（モックの plan のみ確認）。
+
+### Argo CD で GitOps をする（GitHub を直接見ない）
+
+Argo CD は普通、Git のリポジトリ（GitHub）を見に行きます。閉域構成では GitHub に届かないので、
+**GitHub Actions がマニフェストを ECR に OCI 形式で push し、Argo CD は ECR から取る**形にしています（`argocd.tf`）。
+
+```
+GitHub（マニフェストのリポジトリ）
+  └ main に merge
+     └ GitHub Actions ── OIDC でロールを引き受け ──→ ECR に push（oras push、タグ main と コミット SHA）
+                                                       │
+閉域の VPC                                              ▼
+  Argo CD ── ecr のエンドポイント ──→ ECR（gitops/apps）──→ クラスターに適用
+     ↑ 6 時間ごとに CronJob が ECR のトークンを取り直す（Pod Identity）
+```
+
+- VPC には何も足しません。ECR はもともとエンドポイントで届きます。DNS も `amazonaws.com` を引くだけです。
+- 受信の口も要りません。GitHub に届くのは GitHub Actions だけで、AWS 側には push しに来るだけです。
+- 「Git が正しい状態」という GitOps の考え方はそのままです。ECR のアーティファクトは、Git の内容を CI が詰めたものです。
+
+**作られるもの**（`enable_argocd = true`）
+
+| もの | 内容 |
+|---|---|
+| ECR リポジトリ `gitops/apps` | マニフェストを OCI アーティファクトとして置く。タグは付け替えられる（MUTABLE）。最新 50 個だけ残す |
+| Argo CD（Helm） | イメージは pull through cache から取る（本体: quay.io → `<ECR>/quay`、redis: `<ECR>/ecr-public`）。SSO の dex は使わない（イメージが ghcr.io にあり、認証情報が要るため） |
+| CronJob `ecr-token-refresher` | Argo CD には ECR の認証の仕組みが無いので、6 時間ごとに ECR のトークン（12 時間有効）を取り、Argo CD のリポジトリの Secret を書き換える。権限は Pod Identity で `gitops/apps` の読み取りだけ |
+| GitHub Actions 用のロール（`github_repository` を指定したとき） | GitHub の OIDC で、指定したリポジトリの指定したブランチ（既定は main）のワークフローだけが引き受けられる。権限は `gitops/apps` への push だけ |
+
+pull through cache には、Argo CD 用に **Quay（quay.io）** と **registry.k8s.io**（CronJob の kubectl）のルールも追加しています（認証は不要）。
+
+**1. apply する**
+
+```hcl
+# terraform.tfvars
+enable_argocd     = true
+github_repository = "your-org/your-gitops-repo"   # マニフェストを置く GitHub のリポジトリ
+# GitHub の OIDC プロバイダがすでにアカウントにあるなら（1 アカウントに 1 つしか作れない）
+# github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+```
+
+```sh
+tofu apply -var kube_api_server_override=https://127.0.0.1:8443   # ポートフォワードを張った状態で
+# 最初のトークンをすぐに作る（CronJob の初回を待たない）
+kubectl -n argocd create job --from=cronjob/ecr-token-refresher ecr-token-init
+```
+
+**2. GitHub のリポジトリを準備する**
+
+[`examples/argocd-oci/`](examples/argocd-oci/) をマニフェストのリポジトリにコピーします。
+
+```
+your-gitops-repo/
+├── .github/workflows/push-manifests.yaml   # examples/argocd-oci/.github/workflows/ から
+└── manifests/                              # Argo CD が適用するマニフェスト（ACCOUNT_ID と REGION を置き換える）
+```
+
+GitHub のリポジトリの Settings → Secrets and variables → Actions の **Variables** に、次の 3 つを登録します（秘密の値はありません）。
+
+| 名前 | 値 |
+|---|---|
+| `AWS_ROLE_ARN` | `tofu output -raw github_actions_role_arn` |
+| `AWS_REGION` | `ap-northeast-1` |
+| `ECR_REPOSITORY` | `tofu output -raw argocd_gitops_repository_url` |
+
+main に push すると、ワークフローが `manifests/` を 1 つのレイヤーにまとめて ECR に push します。タグはコミットの SHA と `main` の 2 つです。
+
+**3. Application を作る**
+
+```sh
+sed -e "s/ACCOUNT_ID/$(aws sts get-caller-identity --query Account --output text)/" -e "s/REGION/ap-northeast-1/" \
+  examples/argocd-oci/application.yaml | kubectl apply -f -
+```
+
+`repoURL: oci://<ECR>/gitops/apps`、`targetRevision: main`、`path: .` を指定しています。
+
+**4. 確認する**
+
+```sh
+kubectl -n argocd get applications
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+kubectl -n argocd port-forward svc/argocd-server 8080:443   # https://localhost:8080 を開き、admin でログイン
+```
+
+**戻すとき**は、戻したいコミットの SHA のタグに `main` を付け直します（`oras tag <ECR>/gitops/apps:<SHA> main`）。Git で revert して push しても同じです。
+
+**注意（未検証の点）**
+
+- 実際の AWS では未検証です（モックの plan のみ確認）。
+- 普通のマニフェストを OCI から取る機能は、Argo CD の新しい機能です（このチャートは Argo CD v3.6）。
+  リポジトリの Secret の書き方（`type: oci`、`url: oci://...`）は、ドキュメントに宣言的な例が無く、CLI の例から合わせています。
+- 付け替えたタグ（`main`）を Argo CD がどの間隔で読み直すかは、ドキュメントに書かれていません。
+  反映されない場合は、画面の「Refresh」を押すか、`targetRevision` をコミットの SHA にして CI で書き換える方法にしてください。
+- GitHub の Webhook は届かないので、変更の検知はポーリングです（既定は 3 分ごと）。
+- CronJob の Role は、Secret の作成（create）を名前で絞れません（Kubernetes の制約）。そのため、`argocd` namespace の Secret を作る権限を持ちます。
+
+### GitHub につなぐほかの方法
+
+今回は ECR に push する方法を実装しましたが、ほかにも次の方法があります。
+
+| 方法 | 閉域のまま | 費用 | 内容 | 向いている場面 |
+|---|---|---|---|---|
+| **ECR に OCI で push**（実装済み） | ○ | ほぼ $0 | 上の方法 | 閉域を崩したくない場合。おすすめ |
+| **CodeCommit にミラー** | ○ | ほぼ $0 | GitHub Actions で CodeCommit に `git push --mirror` し、Argo CD は VPC エンドポイント（`git-codecommit`）経由で Git として取る。Argo CD の設定は普通の Git と同じ | Git のまま使いたい場合。CodeCommit は 2024 年に新規受付を止め、2025 年に再開した経緯があるので、使えるか確認する |
+| **プロキシ（Squid などの OSS）** | × | 約 $10/月〜 | パブリックサブネットの EC2 に置き、`github.com` などのドメインだけ許可する。Argo CD の repo-server に `HTTPS_PROXY` を設定する。DNS Firewall の許可リストにも足す | 費用を抑えて GitHub を直接見たい場合 |
+| **NAT + AWS Network Firewall** | × | 約 $300/月/AZ〜 | TLS の SNI で `github.com` などだけを許可する | 組織の標準が Network Firewall の場合 |
+
+GitHub の IP アドレスは変わり、ほかのサービスと共用の範囲もあるので、セキュリティグループの IP 制限では絞りにくいです。
+プロキシと Network Firewall は「インターネットへの経路が無い」という前提が崩れるので、閉域構成の意味はかなり薄れます。
 
 ### HyperPod（`enable_hyperpod = true`）
 
@@ -1430,7 +1542,7 @@ HyperPod 専用のサブネットとセキュリティグループは `hyperpod.
 | `karpenter.tf` | ① `module "karpenter"`：AWS 側のロール・SQS・EventBridge ② `helm_release`：コントローラー本体 ③ `kubectl_manifest`：EC2NodeClass と NodePool |
 | `lb_controller.tf` | 公式の IAM ポリシー → ロール → Pod Identity の関連付けを作り、Helm で入れる |
 | `dns_firewall.tf` | DNS Firewall のルールグループ・ルール・VPC への関連付けと、DNS クエリログ |
-| `private_cluster.tf` | 閉域構成のときだけ: インターフェイスエンドポイントとその SG、ECR pull through cache（ECR Public・任意で Docker Hub）とノード用の権限 |
+| `private_cluster.tf` | 閉域構成のときだけ: インターフェイスエンドポイントとその SG、ECR pull through cache（ECR Public・Quay・registry.k8s.io・任意で Docker Hub）とノード用の権限 |
 | `pod_security.tf` | 既存の namespace に Pod Security Standards のラベルだけを付ける（`server_side_apply` と `apply_only`） |
 | `checks.tf` | 変数の組み合わせのチェック（`precondition`） |
 | `variables.tf` | すべての変数と既定値。オン・オフできる機能の一覧にもなっている |
@@ -1454,6 +1566,9 @@ HyperPod 専用のサブネットとセキュリティグループは `hyperpod.
   - サブネットとセキュリティグループは呼び出す側で渡します（`eks-hyperpod` はノードと同じサブネット、`eks-private` は専用サブネット）。
 - `envs/eks-private/hyperpod.tf`
   - HyperPod 専用サブネット（100.64.192.0/19）と EFA 用のセキュリティグループを作り、`module "hyperpod"` を `count` で条件付きにしています。
+- `envs/eks-private/argocd.tf`
+  - Argo CD（Helm）と、GitOps 用の ECR リポジトリ、ECR のトークンを取り直す CronJob、GitHub Actions 用の OIDC のロールを作ります。
+  - CronJob は aws-cli（トークンを取る）と kubectl（Secret に書く）の 2 段です。kubectl のイメージにはシェルが無いため、間に emptyDir のファイルを挟みます。
 - `envs/eks-private/providers.tf`
   - `kube_api_server_override` を指定すると、Helm / kubectl プロバイダの接続先を SSM ポートフォワードの `127.0.0.1:8443` に変えます。
 
@@ -1510,11 +1625,12 @@ tofu destroy
 
 閉域構成（`envs/eks-private`）では、kubectl・tofu ともに SSM ポートフォワードを張ったうえで実行し、
 `tofu destroy -var kube_api_server_override=https://127.0.0.1:8443` とします。
-ECR pull through cache が自動で作ったリポジトリ（`ecr-public/...`・`docker-hub/...`）は OpenTofu の管理外なので、残ったら消してください。
+ECR pull through cache が自動で作ったリポジトリ（`ecr-public/...`・`quay/...`・`k8s/...`・`docker-hub/...`）は OpenTofu の管理外なので、残ったら消してください。
+Argo CD を使っていた場合は、先に Application を消してから destroy します（Argo CD が作ったリソースは OpenTofu の管理外です）。
 
 ```sh
 aws ecr describe-repositories \
-  --query "repositories[?starts_with(repositoryName, 'ecr-public/') || starts_with(repositoryName, 'docker-hub/')].repositoryName" --output text \
+  --query "repositories[?starts_with(repositoryName, 'ecr-public/') || starts_with(repositoryName, 'quay/') || starts_with(repositoryName, 'k8s/') || starts_with(repositoryName, 'docker-hub/')].repositoryName" --output text \
   | tr '\t' '\n' | xargs -I{} aws ecr delete-repository --repository-name {} --force
 ```
 

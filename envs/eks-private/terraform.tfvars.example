@@ -48,3 +48,8 @@ enable_hyperpod = false
 tags = {
   Owner = "me"
 }
+
+# Argo CD（README の「Argo CD で GitOps をする」を参照）
+# enable_argocd     = true
+# github_repository = "your-org/your-gitops-repo"   # GitHub Actions から ECR に push する場合
+

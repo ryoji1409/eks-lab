@@ -141,3 +141,33 @@ run "docker_hub_secret_name" {
   }
   expect_failures = [var.docker_hub_credentials_secret_arn]
 }
+
+# Argo CD + GitHub Actions 用のロール
+run "plan_argocd" {
+  command = plan
+  variables {
+    enable_argocd     = true
+    github_repository = "example/gitops"
+  }
+
+  assert {
+    condition     = output.argocd_gitops_oci_url == "oci://123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/gitops/apps"
+    error_message = "Application の repoURL が ECR の OCI リポジトリを指すこと"
+  }
+
+  assert {
+    condition     = length(aws_iam_openid_connect_provider.github) == 1 && length(aws_iam_role.github_actions_gitops) == 1
+    error_message = "GitHub の OIDC プロバイダと GitHub Actions 用のロールが作られること"
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.github_actions_gitops[0].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:example/gitops:ref:refs/heads/main"
+    error_message = "指定したリポジトリの main ブランチだけが引き受けられること"
+  }
+
+  assert {
+    condition     = output.pull_through_cache_repository_prefixes["quay.io"] == "123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/quay"
+    error_message = "Argo CD のイメージ用に Quay の pull through cache があること"
+  }
+}
+

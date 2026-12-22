@@ -154,3 +154,60 @@ variable "hyperpod_helm_chart_path" {
   type        = string
   default     = "../../.cache/sagemaker-hyperpod-cli/helm_chart/HyperPodHelmChart"
 }
+
+################################################################################
+# Argo CD（argocd.tf）
+################################################################################
+variable "enable_argocd" {
+  description = "Argo CD を入れ、ECR の OCI リポジトリからマニフェストを取る構成にする"
+  type        = bool
+  default     = false
+}
+
+variable "argocd_chart_version" {
+  description = "Argo CD の Helm チャート（argo-cd）のバージョン"
+  type        = string
+  default     = "10.20.13" # Argo CD v3.6.7
+}
+
+variable "argocd_gitops_repository_name" {
+  description = "マニフェストを OCI アーティファクトとして置く ECR リポジトリの名前"
+  type        = string
+  default     = "gitops/apps"
+}
+
+variable "aws_cli_image_tag" {
+  description = "ECR のトークンを取る CronJob の aws-cli のイメージのタグ（public.ecr.aws/aws-cli/aws-cli）"
+  type        = string
+  default     = "2.44.6"
+}
+
+variable "kubectl_image_tag" {
+  description = "ECR のトークンを Secret に書く CronJob の kubectl のイメージのタグ（registry.k8s.io/kubectl）"
+  type        = string
+  default     = "v1.37.0"
+}
+
+variable "github_repository" {
+  description = "ECR に push する GitHub Actions のリポジトリ（\"owner/repo\"）。null なら GitHub Actions 用のロールを作らない"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.github_repository == null || can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", coalesce(var.github_repository, "x/x")))
+    error_message = "\"owner/repo\" の形式で指定してください。"
+  }
+}
+
+variable "github_branch" {
+  description = "ECR への push を許可するブランチ"
+  type        = string
+  default     = "main"
+}
+
+variable "github_oidc_provider_arn" {
+  description = "既存の GitHub の OIDC プロバイダ（token.actions.githubusercontent.com）の ARN。null なら作る（アカウントに 1 つしか作れない）"
+  type        = string
+  default     = null
+}
+
